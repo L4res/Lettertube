@@ -1,9 +1,31 @@
 // Content script for YouTube pages - Part 1: Helpers & Detection
 (function () {
-  console.log('[Lettertube] Content script injected into YouTube page:', location.href);
-
   let lastUrl = location.href;
+  let processingVideoId = null;
   let currentVideoId = null;
+  let cachedMovieResponse = null;
+  let activeObserver = null;
+  let observerTimeout = null;
+  console.log('[Lettertube] Content script injected into YouTube page:', location.href);
+  
+  let currentMovieData = { videoId: null, title: null, url: null, status: "none" };
+
+  function updateCurrentMovie(data) {
+    currentMovieData = { ...currentMovieData, ...data };
+  }
+
+  chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (request.action === 'getCurrentMovie') {
+      const urlParams = new URLSearchParams(location.search);
+      const currentTabVideoId = urlParams.get('v');
+      if (currentMovieData.videoId && currentMovieData.videoId === currentTabVideoId) {
+        sendResponse(currentMovieData);
+      } else {
+        sendResponse({ status: 'none' });
+      }
+      return true;
+    }
+  });
 
   const TRAILER_KEYWORDS = [
     'trailer', 'teaser', 'tráiler', 'bande-annonce', 'avance', 
@@ -87,13 +109,48 @@
     return { candidates: candidatesSet, year };
   }
 
-  function getVideoMetadata() {
-    const titleEl = document.querySelector('ytd-watch-metadata yt-formatted-string.ytd-watch-metadata, h1.ytd-watch-metadata yt-formatted-string, #container > h1.ytd-video-primary-info-renderer');
-    const title = titleEl ? titleEl.textContent.trim() : document.title.replace(' - YouTube', '').trim();
+  async function fetchOembedTitle(videoId) {
+    try {
+      const res = await fetch(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.title) {
+          return data.title.trim();
+        }
+      }
+    } catch (e) {
+      // oembed fetch failed
+    }
+    return null;
+  }
+
+  async function getVideoTitleAndMetadata(videoId) {
+    let title = await fetchOembedTitle(videoId);
+    let source = 'oembed';
+
+    if (title) {
+      console.log('[Lettertube] videoId:', videoId, 'source: oembed', 'title:', title);
+    } else {
+      const watchFlexy = document.querySelector('ytd-watch-flexy');
+      if (!watchFlexy || watchFlexy.getAttribute('video-id') !== videoId) {
+        return { title: null, description: '', notReady: true };
+      }
+
+      const titleEl = document.querySelector('ytd-watch-metadata yt-formatted-string.ytd-watch-metadata, h1.ytd-watch-metadata yt-formatted-string, #container > h1.ytd-video-primary-info-renderer');
+      title = titleEl ? titleEl.textContent.trim() : document.title.replace(' - YouTube', '').trim();
+      source = 'DOM';
+
+      if (!title) {
+        return { title: null, description: '', notReady: true };
+      }
+
+      console.log('[Lettertube] videoId:', videoId, 'source: DOM', 'title:', title);
+    }
+
     const descEl = document.querySelector('#description-inline-expander, #description yt-formatted-string.content, meta[name="description"]');
     let description = descEl ? descEl.textContent.trim() : (document.querySelector('meta[name="description"]')?.getAttribute('content') || '');
-    console.log('[Lettertube] Title read:', title);
-    return { title, description };
+
+    return { title, description, source, notReady: false };
   }
 
 
@@ -101,6 +158,14 @@
   function removeExistingButton() {
     const existing = document.getElementById('lettertube-btn');
     if (existing) existing.remove();
+    if (activeObserver) {
+      activeObserver.disconnect();
+      activeObserver = null;
+    }
+    if (observerTimeout) {
+      clearTimeout(observerTimeout);
+      observerTimeout = null;
+    }
   }
 
   function openOptionsPageSafe() {
@@ -111,9 +176,116 @@
     }
   }
 
-  function injectLetterboxdButton(url, movieTitle) {
+  function findInsertionContainerInfo(allowFallback = false) {
+    const selectors = [
+      "ytd-watch-metadata #actions-inner",
+      "ytd-watch-metadata #actions",
+      "#top-level-buttons-computed",
+      "yt-flexible-actions-view-model",
+      "#flexible-item-buttons",
+      "ytd-watch-metadata ytd-menu-renderer"
+    ];
+
+    for (const selector of selectors) {
+      const elements = document.querySelectorAll(selector);
+      for (const el of elements) {
+        if (el) {
+          const isVisible = el.offsetParent !== null || el.offsetWidth > 0 || el.getClientRects().length > 0;
+          const rect = el.getBoundingClientRect();
+          const width = rect.width || el.offsetWidth || 0;
+          const childCount = el.children ? el.children.length : 0;
+
+          if (isVisible && width > 0 && childCount > 0) {
+            return { container: el, selector, childCount, width, isFallback: false };
+          }
+        }
+      }
+    }
+
+    if (allowFallback) {
+      const titleEl = document.querySelector('ytd-watch-metadata #title');
+      if (titleEl && titleEl.parentNode) {
+        const parent = titleEl.parentNode;
+        const width = parent.getBoundingClientRect().width || parent.offsetWidth || 100;
+        const childCount = parent.children ? parent.children.length : 0;
+        return { 
+          container: parent, 
+          selector: 'ytd-watch-metadata #title (fallback)', 
+          childCount, 
+          width, 
+          isFallback: true, 
+          titleEl 
+        };
+      }
+    }
+
+    return { container: null, selector: null };
+  }
+
+  function setupObserverAndLogs(btn, container, targetVideoId, selectorName) {
+    if (activeObserver) {
+      activeObserver.disconnect();
+      activeObserver = null;
+    }
+    if (observerTimeout) {
+      clearTimeout(observerTimeout);
+      observerTimeout = null;
+    }
+
+    setTimeout(() => {
+      const urlParams = new URLSearchParams(location.search);
+      if (urlParams.get('v') === targetVideoId) {
+        console.log('[Lettertube] 2s check - isConnected:', btn.isConnected, 'getBoundingClientRect:', btn.getBoundingClientRect());
+      }
+    }, 2000);
+
+    activeObserver = new MutationObserver(() => {
+      const urlParams = new URLSearchParams(location.search);
+      if (urlParams.get('v') !== targetVideoId) return;
+
+      if (!btn.isConnected || !container.contains(btn)) {
+        console.log('[Lettertube] Button removed from DOM by YouTube, re-inserting...');
+        if (cachedMovieResponse && cachedMovieResponse.url) {
+          const freshInfo = findInsertionContainerInfo(true);
+          const target = freshInfo.container || container;
+          const sel = freshInfo.selector || selectorName;
+          if (target && !document.getElementById('lettertube-btn')) {
+            if (freshInfo.isFallback && freshInfo.titleEl) {
+              freshInfo.titleEl.parentNode.insertBefore(btn, freshInfo.titleEl.nextSibling);
+            } else {
+              target.appendChild(btn);
+            }
+            console.log('[Lettertube] Button inserted in selector:', sel);
+            setTimeout(() => {
+              const cp = new URLSearchParams(location.search);
+              if (cp.get('v') === targetVideoId) {
+                console.log('[Lettertube] 2s check - isConnected:', btn.isConnected, 'getBoundingClientRect:', btn.getBoundingClientRect());
+              }
+            }, 2000);
+          }
+        }
+      }
+    });
+
+    activeObserver.observe(container, { childList: true, subtree: true, characterData: true });
+
+    observerTimeout = setTimeout(() => {
+      if (activeObserver) {
+        activeObserver.disconnect();
+        activeObserver = null;
+        console.log('[Lettertube] MutationObserver stopped after 20 seconds');
+      }
+    }, 20000);
+  }
+
+  function injectLetterboxdButton(url, movieTitle, targetVideoId, containerInfo) {
     removeExistingButton();
-    const targetArea = document.querySelector('#actions #top-level-buttons-computed, #menu #top-level-buttons-computed, ytd-watch-metadata #actions, #actions-inner');
+    const info = containerInfo || findInsertionContainerInfo(true);
+    const targetArea = info.container;
+    const selectorName = info.selector;
+    const childCount = info.childCount || 0;
+    const width = info.width || 0;
+
     if (!targetArea) {
       console.log('[Lettertube] Reason why button was not inserted: targetArea element not found on YouTube DOM');
       return;
@@ -137,61 +309,202 @@
       </svg>
     `;
 
-    const topLevelButtons = document.querySelector('#top-level-buttons-computed');
-    if (topLevelButtons) {
-      topLevelButtons.appendChild(btn);
+    if (info.isFallback && info.titleEl) {
+      info.titleEl.parentNode.insertBefore(btn, info.titleEl.nextSibling);
     } else {
-      targetArea.parentNode.insertBefore(btn, targetArea.nextSibling);
+      targetArea.appendChild(btn);
     }
+
+    console.log('[Lettertube] Selector chosen:', selectorName, 'Children count:', childCount, 'Width:', width);
+    console.log('[Lettertube] Button inserted in selector:', selectorName);
     console.log('[Lettertube] Letterboxd button successfully inserted for movie:', movieTitle, 'with URL:', url);
+
+    setupObserverAndLogs(btn, targetArea, targetVideoId, selectorName);
+  }
+
+  async function sendMessageWithRetry(message, maxRetries = 2) {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const response = await chrome.runtime.sendMessage(message);
+        return response;
+      } catch (err) {
+        console.log(`[Lettertube] Attempt ${attempt + 1} to send message failed:`, err);
+        if (attempt === maxRetries) {
+          console.log('[Lettertube] Reason why button was not inserted: communication error with background script after retries');
+          throw err;
+        }
+        await new Promise(res => setTimeout(res, 500));
+      }
+    }
+  }
+
+  function waitForVideoAndDom(expectedVideoId, timeoutMs = 10000) {
+    return new Promise((resolve) => {
+      const startTime = Date.now();
+      let titleNotReadyLogged = false;
+      let areaNotFoundLogged = false;
+
+      const check = async () => {
+        const urlParams = new URLSearchParams(location.search);
+        const currentId = urlParams.get('v');
+
+        if (currentId !== expectedVideoId) {
+          resolve({ success: false, reason: 'video_changed' });
+          return;
+        }
+
+        const meta = await getVideoTitleAndMetadata(expectedVideoId);
+        const info = findInsertionContainerInfo();
+        const targetArea = info.container;
+
+        if (meta.notReady || !meta.title) {
+          if (!titleNotReadyLogged) {
+            console.log('[Lettertube] Reason why button was not inserted: title not ready yet');
+            titleNotReadyLogged = true;
+          }
+        }
+
+        if (!targetArea) {
+          if (!areaNotFoundLogged) {
+            if (info.empty) {
+              console.log('[Lettertube] Reason why button was not inserted: #top-level-buttons-computed exists but is empty, waiting for buttons...');
+            } else {
+              console.log('[Lettertube] Reason why button was not inserted: buttons area not found yet');
+            }
+            areaNotFoundLogged = true;
+          }
+        }
+
+        if (!meta.notReady && meta.title && targetArea) {
+          resolve({ success: true, title: meta.title, description: meta.description, containerInfo: info });
+          return;
+        }
+
+        if (Date.now() - startTime >= timeoutMs) {
+          const fallbackInfo = findInsertionContainerInfo(true);
+          if (!meta.notReady && meta.title && fallbackInfo.container) {
+            resolve({ success: true, title: meta.title, description: meta.description, containerInfo: fallbackInfo });
+            return;
+          }
+          if (!meta.title) console.log('[Lettertube] Reason why button was not inserted: title not ready (timeout)');
+          if (!targetArea) console.log('[Lettertube] Reason why button was not inserted: buttons area not found (timeout)');
+          resolve({ success: false, reason: 'timeout' });
+          return;
+        }
+
+        setTimeout(check, 500);
+      };
+
+      check();
+    });
   }
 
   async function processCurrentVideo() {
     if (!location.pathname.includes('/watch')) {
       removeExistingButton();
+      currentVideoId = null;
+      processingVideoId = null;
+      cachedMovieResponse = null;
+      currentMovieData = { videoId: null, title: null, url: null, status: "none" };
       return;
     }
 
     const urlParams = new URLSearchParams(location.search);
     const videoId = urlParams.get('v');
-    if (!videoId || videoId === currentVideoId) return;
-    currentVideoId = videoId;
+    if (!videoId) {
+      removeExistingButton();
+      currentMovieData = { videoId: null, title: null, url: null, status: "none" };
+      return;
+    }
 
-    removeExistingButton();
+    if (processingVideoId === videoId) {
+      console.log('[Lettertube] Processing already in progress for videoId:', videoId);
+      return;
+    }
 
-    setTimeout(async () => {
-      const { title, description } = getVideoMetadata();
-      if (!title || !isTrailer(title, description)) {
-        console.log('[Lettertube] Reason why button was not inserted: video is not recognized as a trailer or title is empty');
+    if (videoId !== currentVideoId) {
+      removeExistingButton();
+      currentVideoId = videoId;
+      cachedMovieResponse = null;
+    }
+
+    processingVideoId = videoId;
+    currentMovieData = { videoId, title: null, url: null, status: "loading" };
+    console.log('[Lettertube] Processing video ID:', videoId);
+
+    try {
+      const waitResult = await waitForVideoAndDom(videoId, 10000);
+      if (!waitResult.success) {
+        currentMovieData = { videoId, title: null, url: null, status: "none" };
+        return;
+      }
+
+      // Verify videoId hasn't changed during wait
+      const checkParams = new URLSearchParams(location.search);
+      if (checkParams.get('v') !== videoId) return;
+
+      if (cachedMovieResponse && cachedMovieResponse.videoId === videoId && cachedMovieResponse.url) {
+        const preInsertParams = new URLSearchParams(location.search);
+        if (preInsertParams.get('v') !== videoId) {
+          console.log('[Lettertube] videoId changed before button insertion (cached), discarding result.');
+          return;
+        }
+        currentMovieData = { videoId, title: cachedMovieResponse.title, url: cachedMovieResponse.url, status: "found" };
+        injectLetterboxdButton(cachedMovieResponse.url, cachedMovieResponse.title, videoId);
+        return;
+      }
+
+      const { title, description } = waitResult;
+      if (!isTrailer(title, description)) {
+        console.log('[Lettertube] Reason why button was not inserted: video is not recognized as a trailer');
+        currentMovieData = { videoId, title, url: null, status: "none" };
         return;
       }
 
       const { candidates, year } = cleanVideoTitle(title);
       if (!candidates || candidates.length === 0) {
         console.log('[Lettertube] Reason why button was not inserted: no valid candidates generated from title');
+        currentMovieData = { videoId, title, url: null, status: "none" };
         return;
       }
 
-      try {
-        const response = await chrome.runtime.sendMessage({
-          action: 'searchMovie',
-          candidates,
-          year,
-          description
-        });
+      const response = await sendMessageWithRetry({
+        action: 'searchMovie',
+        candidates,
+        year,
+        description
+      });
 
-        console.log('[Lettertube] Response received from background:', response);
+      console.log('[Lettertube] Response received from background:', response);
 
-        if (response && response.url) {
-          injectLetterboxdButton(response.url, response.title);
-        } else {
-          console.log('[Lettertube] Reason why button was not inserted: background search returned no matching movie URL');
-        }
-      } catch (err) {
-        console.error('[Lettertube] Error communicating with background', err);
-        console.log('[Lettertube] Reason why button was not inserted: communication error with background script');
+      // Check if videoId changed after background response
+      const postResponseParams = new URLSearchParams(location.search);
+      if (postResponseParams.get('v') !== videoId) {
+        console.log('[Lettertube] videoId changed after background response, discarding result.');
+        return;
       }
-    }, 1200);
+
+      if (response && response.url) {
+        cachedMovieResponse = { videoId, url: response.url, title: response.title };
+        const preInsertParams = new URLSearchParams(location.search);
+        if (preInsertParams.get('v') !== videoId) {
+          console.log('[Lettertube] videoId changed before button insertion, discarding result.');
+          return;
+        }
+        currentMovieData = { videoId, title: response.title, url: response.url, status: "found" };
+        injectLetterboxdButton(response.url, response.title, videoId, waitResult.containerInfo);
+      } else {
+        console.log('[Lettertube] Reason why button was not inserted: background search returned no matching movie URL');
+        currentMovieData = { videoId, title, url: null, status: "none" };
+      }
+    } catch (err) {
+      console.error('[Lettertube] Error communicating with background', err);
+      currentMovieData = { videoId, title: null, url: null, status: "none" };
+    } finally {
+      if (processingVideoId === videoId) {
+        processingVideoId = null;
+      }
+    }
   }
 
   window.addEventListener('yt-navigate-finish', processCurrentVideo);
