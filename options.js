@@ -16,12 +16,6 @@ document.addEventListener('DOMContentLoaded', () => {
   saveBtn.addEventListener('click', () => {
     const apiKey = apiKeyInput.value.trim();
 
-    if (!apiKey) {
-      statusDiv.textContent = 'Please enter a valid API key.';
-      statusDiv.className = 'error';
-      return;
-    }
-
     chrome.storage.local.set({ tmdbApiKey: apiKey }, () => {
       statusDiv.textContent = 'Settings saved successfully!';
       statusDiv.className = 'success';

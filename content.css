@@ -4,23 +4,48 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  align-self: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  margin: 0 0 0 8px;
+  padding: 0;
+  line-height: 0;
+  vertical-align: middle;
   background-color: var(--yt-spec-badge-chip-background, rgba(0, 0, 0, 0.05));
   color: var(--yt-spec-text-primary, #0f0f0f);
   font-family: "Roboto", "Arial", sans-serif;
   font-size: 14px;
   font-weight: 500;
-  line-height: 36px;
-  padding: 0 16px;
-  border-radius: 18px;
   text-decoration: none;
-  margin-left: 8px;
-  vertical-align: middle;
   transition: background-color 0.2s ease;
   cursor: pointer;
   border: 1px solid var(--yt-spec-10-percent-layer, rgba(0, 0, 0, 0.1));
 }
 
+.lettertube-button svg {
+  display: block;
+}
+
 .lettertube-button:hover {
+  background-color: var(--yt-spec-additive-background, rgba(0, 0, 0, 0.1));
+}
+
+/* Redesigned Letterboxd icon button (36x36 circular, no text, no border) */
+.lettertube-button.lettertube-icon-btn {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  max-width: 36px;
+  padding: 0;
+  border-radius: 50%;
+  border: none;
+  background-color: var(--yt-spec-badge-chip-background, rgba(0, 0, 0, 0.05));
+  margin: 0 0 0 8px;
+}
+
+.lettertube-button.lettertube-icon-btn:hover {
   background-color: var(--yt-spec-additive-background, rgba(0, 0, 0, 0.1));
 }
 
@@ -31,6 +56,13 @@ ytd-app[dark] .lettertube-button {
   background-color: var(--yt-spec-badge-chip-background, rgba(255, 255, 255, 0.1));
   color: var(--yt-spec-text-primary, #f1f1f1);
   border-color: var(--yt-spec-10-percent-layer, rgba(255, 255, 255, 0.15));
+}
+
+html[dark] .lettertube-button.lettertube-icon-btn,
+body[dark] .lettertube-button.lettertube-icon-btn,
+ytd-app[dark] .lettertube-button.lettertube-icon-btn {
+  border: none;
+  background-color: var(--yt-spec-badge-chip-background, rgba(255, 255, 255, 0.1));
 }
 
 html[dark] .lettertube-button:hover,
@@ -57,3 +89,5 @@ ytd-app[dark] .lettertube-button:hover {
 .lettertube-warning {
   border-color: #ffcc00;
 }
+
+
