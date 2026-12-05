@@ -101,6 +101,23 @@ function extractClaimValuesWithRank(claimsProp) {
   return extractClaimValueWithRank(claimsProp);
 }
 
+function extractOriginalTitle(claimsProp) {
+  if (!claimsProp || !Array.isArray(claimsProp)) return null;
+  const validClaims = claimsProp.filter(c => c.rank !== 'deprecated');
+  if (validClaims.length === 0) return null;
+
+  const preferred = validClaims.find(c => c.rank === 'preferred');
+  const targetClaim = preferred || validClaims[0];
+
+  if (targetClaim && targetClaim.mainsnak && targetClaim.mainsnak.datavalue) {
+    const val = targetClaim.mainsnak.datavalue.value;
+    if (typeof val === 'string') return val;
+    if (val && val.text) return val.text;
+  }
+  return null;
+}
+
+
 async function searchWikidata(queryInfo) {
   const { cleanTitle, year, description } = queryInfo;
   if (!cleanTitle) {
@@ -110,7 +127,7 @@ async function searchWikidata(queryInfo) {
 
   console.log('[Lettertube] searchWikidata starting for cleaned title:', cleanTitle, 'year:', year);
 
-  const cacheKey = 'cache_v3_wikidata_' + cleanTitle + '_' + (year || 'noyear');
+  const cacheKey = 'cache_v4_wikidata_' + cleanTitle + '_' + (year || 'noyear');
   try {
     const cached = await chrome.storage.local.get([cacheKey]);
     if (cached[cacheKey]) {
@@ -177,7 +194,8 @@ async function searchWikidata(queryInfo) {
           const originalTitles = extractClaimValuesWithRank(claims['P1476']);
           const sitelinksCount = entity.sitelinks ? Object.keys(entity.sitelinks).length : 0;
           const labels = entity.labels || {};
-          const displayTitle = labels['en']?.value || labels['pt']?.value || Object.values(labels)[0]?.value || cleanTitle;
+          const originalTitlePropVal = extractOriginalTitle(claims['P1476']);
+          const displayTitle = originalTitlePropVal || labels['en']?.value || labels['pt']?.value || Object.values(labels)[0]?.value || cleanTitle;
 
           const score = scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, year, description, sitelinksCount);
 
