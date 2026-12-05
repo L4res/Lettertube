@@ -1,1 +1,40 @@
-# Lettertube`n`nA browser extension (Chrome & Firefox, Manifest V3) that detects movie trailers on YouTube and displays a direct link to open the movie page on **Letterboxd**.`n`n---`n`n## 🚀 Features`n`n- **SPA YouTube Navigation**: Automatically detects when you switch videos on YouTube without reloading the page (`yt-navigate-finish`).`n- **Smart Trailer Detection**: Checks video titles and descriptions against multi-language trailer keywords.`n- **Title Cleaning**: Strips out tags like "Official Trailer", "4K", "HD", "Dublado", "Legendado", years, and separator pipe/hyphen symbols.`n- **Wikidata Search**: Searches movie entities on Wikidata across multiple languages and scores results based on title, release year, and sitelinks.`n- **Persistent Caching**: Uses `chrome.storage.local` to cache movie lookups and avoid redundant API requests.`n- **YouTube Dark & Light Theme Support**: Matches YouTube native styling near the video metadata/actions toolbar.`n- **Works Out of the Box**: No account or API key required!`n`n---`n`n## 📦 How to Install & Test`n`n### In Google Chrome (Manifest V3)`n1. Open Chrome and navigate to `chrome://extensions`.`n2. Enable **Developer mode** (toggle switch in the top right corner).`n3. Click **Load unpacked** (top left).`n4. Select the folder `D:\Projects\Lettertube`.`n5. Go to YouTube (e.g., watch any official movie trailer) and look for the **Letterboxd** button!`n`n### In Mozilla Firefox (Manifest V3 with Firefox specific Manifest)`nAccording to [MDN WebExtensions Documentation](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Manifest.v3), Firefox supports Manifest V3 extensions. For background execution, Firefox supports background scripts (`background.scripts`). To ensure full compatibility with Firefox, Lettertube includes a dedicated `manifest.firefox.json` file.`n`n1. Open Firefox and navigate to `about:debugging#/runtime`.`n2. Click **This Firefox**.`n3. Click **Load Temporary Add-on...**`n4. Select the `manifest.firefox.json` file inside `D:\Projects\Lettertube`.`n5. Test on YouTube movie trailers!`n`n---`n`n## 📝 .gitignore`n```gitignore`nnode_modules/`n.DS_Store`n*.zip`n*.xpi`n```
+<p align=center> <img src=icons/icon128.png width=96 alt=Lettertube logo> </p>
+<h1 align=center>Lettertube</h1>
+<p align=center> Watching a movie trailer on YouTube? Jump straight to the film on Letterboxd. </p>
+
+Lettertube is a small browser extension for Chrome and Firefox. When you open a movie trailer on YouTube, it finds the film and adds a button that takes you to its Letterboxd page.
+
+How it works
+- It detects that the video is a movie trailer from its title.
+- It looks the film up on Wikidata, trying several languages until it finds the right one.
+- It shows a Letterboxd button next to the channel's Subscribe button, and also in the extension popup.
+
+No account and no API key are needed. Besides YouTube itself, the only request it makes is a title search on wikidata.org. Results are cached locally in your browser.
+
+Install from source
+
+Chrome
+
+- Open chrome://extensions and turn on Developer mode.
+- Click Load unpacked and select this folder.
+
+Firefox (experimental, not fully tested yet)
+
+- Open about:debugging#/runtime/this-firefox.
+- Click Load Temporary Add-on and select manifest.firefox.json.
+
+Known limitations
+- Films that are missing from Wikidata, or that have no Letterboxd identifier there, will not be found.
+- Very new releases and films with common titles may open a Letterboxd search instead of the exact film page.
+
+Credits
+
+Built with the help of AI:
+- Claude Sonnet 5.5 (Anthropic): planning, prompts, debugging and the logo.
+- Gemini 3.5 Flash Lite (Google): code generation, used through the Cline extension in VS Code.
+
+Film data comes from Wikidata.
+
+Disclaimer
+
+Lettertube is an independent project. It is not affiliated with, endorsed by or sponsored by YouTube or Letterboxd. Both names belong to their respective owners.
