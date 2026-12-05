@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Lettertube",
+  "version": "1.0.0",
+  "description": "Identifies movie trailers on YouTube and provides a direct link to Letterboxd.",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://api.themoviedb.org/*",
+    "https://*.youtube.com/*"
+  ],
+  "action": {
+    "default_popup": "options.html"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/watch*"
+      ],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}
