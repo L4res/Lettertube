@@ -177,6 +177,18 @@
   }
 
   function findInsertionContainerInfo(allowFallback = false) {
+    const subShape = document.querySelector('ytd-watch-metadata #owner #subscribe-button-shape') || document.querySelector('#owner #subscribe-button-shape');
+    if (subShape && subShape.getClientRects().length > 0) {
+      const owner = subShape.closest('#owner');
+      if (owner) {
+        let anchor = subShape;
+        while (anchor.parentElement && anchor.parentElement !== owner) anchor = anchor.parentElement;
+        if (anchor.parentElement === owner) {
+          return { container: owner, selector: '#owner (after subscribe button)', childCount: owner.children.length, width: owner.getBoundingClientRect().width, isFallback: false, afterEl: anchor };
+        }
+      }
+    }
+
     const selectors = [
       "ytd-watch-metadata #actions-inner",
       "ytd-watch-metadata #actions",
@@ -250,7 +262,9 @@
           const target = freshInfo.container || container;
           const sel = freshInfo.selector || selectorName;
           if (target && !document.getElementById('lettertube-btn')) {
-            if (freshInfo.isFallback && freshInfo.titleEl) {
+            if (freshInfo.afterEl) {
+              freshInfo.afterEl.insertAdjacentElement('afterend', btn);
+            } else if (freshInfo.isFallback && freshInfo.titleEl) {
               freshInfo.titleEl.parentNode.insertBefore(btn, freshInfo.titleEl.nextSibling);
             } else {
               target.appendChild(btn);
@@ -309,7 +323,9 @@
       </svg>
     `;
 
-    if (info.isFallback && info.titleEl) {
+    if (info.afterEl) {
+      info.afterEl.insertAdjacentElement('afterend', btn);
+    } else if (info.isFallback && info.titleEl) {
       info.titleEl.parentNode.insertBefore(btn, info.titleEl.nextSibling);
     } else {
       targetArea.appendChild(btn);
