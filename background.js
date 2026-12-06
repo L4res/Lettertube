@@ -25,6 +25,22 @@ function createSlug(str) {
     .replace(/--+/g, '-');
 }
 
+function sanitizeCast(cast) {
+  if (!cast) return [];
+  const castArr = Array.isArray(cast) ? cast : [cast];
+  const forbiddenStudioTerms = ['pictures', 'studios', 'films', 'channel', 'entertainment', 'official'];
+  return castArr.filter(c => {
+    if (!c || typeof c !== 'string') return false;
+    const trimmed = c.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower === 'inválido' || lower === 'invalid' || lower === 'null' || lower === 'undefined') return false;
+    if (forbiddenStudioTerms.some(term => lower.includes(term))) return false;
+    if (!/\s/.test(trimmed) && /[a-zà-ú][A-ZÀ-Ú]/.test(trimmed)) return false;
+    if (/^(a|an|the|o|um|uma)\b/i.test(trimmed)) return false;
+    return true;
+  });
+}
+
 function buildAdvancedLetterboxdSearch(cleanTitle, year, director = [], cast = []) {
   const cleanT = sanitizeSearchTerm(cleanTitle);
   const parts = [cleanT];
@@ -43,8 +59,9 @@ function buildAdvancedLetterboxdSearch(cleanTitle, year, director = [], cast = [
     }
   }
 
-  if (cast && Array.isArray(cast) && cast.length > 0 && cast[0]) {
-    const castSlug = createSlug(cast[0]);
+  const validCast = sanitizeCast(cast);
+  if (validCast.length > 0 && validCast[0]) {
+    const castSlug = createSlug(validCast[0]);
     if (castSlug) {
       parts.push(`cast:${castSlug}`);
       appliedFilters.cast = castSlug;
@@ -468,12 +485,13 @@ async function runDirectorCastComplementarySearch(cleanTitle, director, cast, al
 async function searchWikidata(queryInfo) {
   const { cleanTitle: rawCleanTitle, year, description, uploadDate, director = [], cast = [] } = queryInfo;
   const cleanTitle = sanitizeSearchTerm(rawCleanTitle);
+  const validCast = sanitizeCast(cast);
   if (!cleanTitle) {
     console.log('[Lettertube] searchWikidata aborted: missing cleanTitle');
     return null;
   }
 
-  console.log('[Lettertube] searchWikidata starting for cleaned title:', cleanTitle, 'year:', year, 'uploadDate:', uploadDate, 'director:', director, 'cast:', cast);
+  console.log('[Lettertube] searchWikidata starting for cleaned title:', cleanTitle, 'year:', year, 'uploadDate:', uploadDate, 'director:', director, 'cast:', validCast);
 
   const uploadMonthKey = uploadDate ? uploadDate.substring(0, 7) : 'nodate';
   let hadError = false;
@@ -527,13 +545,13 @@ async function searchWikidata(queryInfo) {
 
   let rawCandidates = await fetchAndParseEntities(allEntityIds, cleanTitle);
 
-  let candidates = await evaluateCandidates(rawCandidates, cleanTitle, year, description, uploadDate, director, cast);
+  let candidates = await evaluateCandidates(rawCandidates, cleanTitle, year, description, uploadDate, director, validCast);
 
-  const needsComplementary = (director.length > 0 || cast.length > 0) && 
+  const needsComplementary = (director.length > 0 || validCast.length > 0) && 
     (candidates.length === 0 || candidates[0].score < MIN_RELIABLE_SCORE || (candidates.length >= 2 && Math.abs(candidates[0].score - candidates[1].score) < 15));
 
   if (needsComplementary) {
-    const compEntityIds = await runDirectorCastComplementarySearch(cleanTitle, director, cast, allEntityIds, WIKIDATA_LANGS);
+    const compEntityIds = await runDirectorCastComplementarySearch(cleanTitle, director, validCast, allEntityIds, WIKIDATA_LANGS);
     if (compEntityIds.length > 0) {
       console.log('[Lettertube] [Complementary Search] Found additional entity IDs via director/cast search:', compEntityIds);
       const newRawCands = await fetchAndParseEntities(compEntityIds, cleanTitle);
@@ -663,11 +681,261 @@ async function searchWikidata(queryInfo) {
 }
 
 async function searchSingleCandidate(candidate, year, description, director, cast, uploadDate) {
-  let res = await searchWikidata({ cleanTitle: candidate, year, description, director, cast, uploadDate });
+  let res = await searchWikidata({ cleanTitle: candidate, year, description, director, cast: sanitizeCast(cast), uploadDate });
   if (res && res.url) {
     return res;
   }
   return null;
+}
+
+function cleanOriginalTitleCandidate(raw) {
+  if (!raw) return '';
+  let cleaned = raw;
+  cleaned = cleaned.replace(/\s*[-–—]\s*(IMDb|Letterboxd|Wikipedia|Rotten Tomatoes|AllMovie|Box Office Mojo|Google|Letterboxd\s*—\s*Films)\b.*$/gi, '');
+  cleaned = cleaned.replace(/\s*[-–—]\s*(IMDb|Letterboxd|Wikipedia|Rotten Tomatoes|AllMovie|Box Office Mojo|Google)\b.*$/gi, '');
+  cleaned = cleaned.replace(/\s*\(\b(19\d\d|20\d\d)\b\)/g, '');
+  cleaned = sanitizeSearchTerm(cleaned);
+  return cleaned;
+}
+
+async function searchOriginalTitleOnWikidata(title) {
+  if (!title) return null;
+  console.log('[Lettertube] [Fallback Triggered] Wikidata original/English title search initiated for title:', title);
+  try {
+    const searchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(title)}&language=pt&format=json&origin=*`;
+    const res = await fetch(searchUrl);
+    if (!res.ok) {
+      console.log('[Lettertube] [Wikidata Original Title Fallback] Search request failed.');
+      return null;
+    }
+    const data = await res.json();
+    if (!data || !data.search || !Array.isArray(data.search) || data.search.length === 0) {
+      console.log('[Lettertube] [Wikidata Original Title Fallback] No entities found on Wikidata for:', title);
+      return null;
+    }
+
+    const entityIds = data.search.slice(0, 5).map(item => item.id);
+    const rawCands = await fetchAndParseEntities(entityIds, title);
+
+    for (const cand of rawCands) {
+      if (!isValidFilmEntity(cand.claims)) continue;
+
+      const originalTitle = extractOriginalTitle(cand.claims);
+      const englishLabel = cand.labels && cand.labels['en'] ? cand.labels['en'].value : null;
+
+      const candidateTitle = originalTitle || englishLabel;
+      if (candidateTitle) {
+        const cleaned = cleanOriginalTitleCandidate(candidateTitle);
+        if (cleaned && normalize(cleaned) !== normalize(title)) {
+          console.log('[Lettertube] [Original Title Found] Wikidata found original/English title:', cleaned, '(Entity:', cand.id, 'Original:', originalTitle, 'English:', englishLabel, ') for search title:', title);
+          return cleaned;
+        }
+      }
+    }
+  } catch (e) {
+    console.error('[Lettertube] [Wikidata Original Title Fallback] Error:', e);
+  }
+  console.log('[Lettertube] [Wikidata Original Title Fallback] No valid different original/English title found for:', title);
+  return null;
+}
+
+async function resolveLetterboxdSearchPage(searchUrl, cleanTitle, year, director = []) {
+  console.log('[Lettertube] [Fallback Triggered] Letterboxd search page fetch fallback initiated for URL:', searchUrl);
+  try {
+    const res = await fetch(searchUrl);
+    if (!res.ok) {
+      console.log('[Lettertube] [Letterboxd Search Page Fallback] Fetch failed with status:', res.status);
+      return null;
+    }
+    const html = await res.text();
+
+    const filmLinksRegex = /href="\/film\/([^\/]+)\/"([^>]*)>([\s\S]*?)<\/a>/gi;
+    let match;
+    const films = [];
+    const seenSlugs = new Set();
+
+    while ((match = filmLinksRegex.exec(html)) !== null) {
+      const slug = match[1];
+      const innerHtml = match[3];
+      const linkTitle = innerHtml.replace(/<[^>]+>/g, '').trim();
+
+      if (slug && !seenSlugs.has(slug)) {
+        seenSlugs.add(slug);
+        
+        const slugIndex = match.index;
+        const snippet = html.substring(Math.max(0, slugIndex - 300), Math.min(html.length, slugIndex + 1500));
+        
+        let filmYear = null;
+        const yearMatch = snippet.match(/\b(19\d\d|20\d\d)\b/);
+        if (yearMatch) {
+          filmYear = yearMatch[1];
+        }
+
+        films.push({
+          slug,
+          url: `https://letterboxd.com/film/${slug}/`,
+          title: linkTitle,
+          year: filmYear,
+          snippet
+        });
+      }
+    }
+
+    console.log('[Lettertube] [Letterboxd Search Page Fallback] Extracted films from search page:', films.map(f => ({ title: f.title, year: f.year, url: f.url })));
+
+    if (films.length === 1) {
+      const chosenUrl = films[0].url;
+      console.log('[Lettertube] [Final URL Chosen] Single clear film found in search results. Chosen URL:', chosenUrl, 'Title:', films[0].title);
+      return {
+        url: chosenUrl,
+        title: films[0].title,
+        score: 0,
+        reason: `Chosen URL: ${chosenUrl} - Reason: Single clear film found on Letterboxd search page.`
+      };
+    }
+
+    if (films.length > 1) {
+      const targetNormTitle = normalize(cleanTitle);
+      
+      for (const film of films) {
+        const filmNormTitle = normalize(film.title);
+        const titleMatches = (filmNormTitle === targetNormTitle || filmNormTitle.includes(targetNormTitle) || targetNormTitle.includes(filmNormTitle));
+        
+        let yearMatches = true;
+        if (year && film.year) {
+          yearMatches = (parseInt(film.year) === parseInt(year));
+        }
+
+        let directorMatches = true;
+        if (director && Array.isArray(director) && director.length > 0 && director[0]) {
+          const normDir = normalize(director[0]);
+          const normSnippet = normalize(film.snippet);
+          directorMatches = normSnippet.includes(normDir);
+        }
+
+        if (titleMatches && yearMatches && (directorMatches || !director || director.length === 0 || !director[0])) {
+          const chosenUrl = film.url;
+          console.log('[Lettertube] [Final URL Chosen] Exact/strong match found among Letterboxd search results. Chosen URL:', chosenUrl, 'Title:', film.title);
+          return {
+            url: chosenUrl,
+            title: film.title,
+            score: 0,
+            reason: `Chosen URL: ${chosenUrl} - Reason: Exact match of title/year/director found among Letterboxd search results.`
+          };
+        }
+      }
+
+      const exactTitleMatches = films.filter(f => normalize(f.title) === targetNormTitle);
+      if (exactTitleMatches.length === 1) {
+        const chosenUrl = exactTitleMatches[0].url;
+        console.log('[Lettertube] [Final URL Chosen] Single exact title match found among search results. Chosen URL:', chosenUrl, 'Title:', exactTitleMatches[0].title);
+        return {
+          url: chosenUrl,
+          title: exactTitleMatches[0].title,
+          score: 0,
+          reason: `Chosen URL: ${chosenUrl} - Reason: Single exact title match found among Letterboxd search results.`
+        };
+      }
+    }
+
+    console.log('[Lettertube] [Letterboxd Search Page Fallback] No single clear film or exact match determined from search page.');
+  } catch (e) {
+    console.error('[Lettertube] [Letterboxd Search Page Fallback] Error fetching/parsing search page:', e);
+  }
+  return null;
+}
+
+async function performMovieSearch(params) {
+  const { candidates = [], fullCleanTitle = '', year = null, description = '', director = [], cast = [], uploadDate = null, rawTitle = '', retryOriginalTitle = false } = params;
+  const validCast = sanitizeCast(cast);
+
+  let finalResult = null;
+  let fallbackResult = null;
+
+  for (const candidate of candidates) {
+    console.log('[Lettertube] Background testing candidate:', candidate);
+    const match = await searchSingleCandidate(candidate, year, description, director, validCast, uploadDate);
+    if (match && match.url) {
+      console.log('[Lettertube] Background found result for candidate:', candidate, match);
+      const isDirectUrl = !match.url.includes('/search/films/');
+      const reachesThreshold = (match.score >= 70 || candidate === candidates[0]);
+
+      if (isDirectUrl && reachesThreshold) {
+        const reason = `Chosen URL: ${match.url} - Reason: strong direct match achieved for candidate "${candidate}" passing score threshold and year/date criteria.`;
+        console.log('[Lettertube]', reason);
+        match.reason = reason;
+        finalResult = match;
+        break;
+      } else if (!isDirectUrl) {
+        console.log('[Lettertube] Candidate returned search URL ("/search/films/..."), storing as fallback and continuing candidate loop:', match.url);
+        if (!fallbackResult) {
+          const reason = `Fallback search URL: ${match.url} - Reason: search URL for candidate "${candidate}".`;
+          match.reason = reason;
+          fallbackResult = match;
+        }
+      } else {
+        if (!fallbackResult) {
+          fallbackResult = match;
+        }
+      }
+    }
+  }
+
+  if (!finalResult && fallbackResult) {
+    console.log('[Lettertube] No direct reliable URL broke the loop, using stored fallback result:', fallbackResult);
+    finalResult = fallbackResult;
+  }
+
+  const fallbackTerm = sanitizeSearchTerm(fullCleanTitle || (candidates.length > 0 ? candidates[0] : ''));
+  if (!finalResult && fallbackTerm) {
+    console.log('[Lettertube] Final candidates list:', candidates);
+    console.log('[Lettertube] Term used in Letterboxd fallback:', fallbackTerm);
+    finalResult = buildAdvancedLetterboxdSearch(fallbackTerm, year, director, validCast);
+  }
+
+  if (finalResult && finalResult.url && finalResult.url.includes('/search/films/') && !retryOriginalTitle) {
+    console.log('[Lettertube] Search resolved to listing URL. Attempting original title search on Wikidata (retry 1/1).');
+    const titleToSearch = fullCleanTitle || (candidates.length > 0 ? candidates[0] : rawTitle);
+    const originalTitle = await searchOriginalTitleOnWikidata(titleToSearch);
+
+    if (originalTitle && normalize(originalTitle) !== normalize(titleToSearch)) {
+      console.log('[Lettertube] Found different original title from Wikidata:', originalTitle, '(current was:', titleToSearch, '). Retrying Lettertube resolution once with original title.');
+      
+      const newCandidates = [originalTitle, ...candidates.filter(c => normalize(c) !== normalize(originalTitle))];
+      
+      const retryResult = await performMovieSearch({
+        candidates: newCandidates,
+        fullCleanTitle: originalTitle,
+        year,
+        description,
+        director,
+        cast: validCast,
+        uploadDate,
+        rawTitle,
+        retryOriginalTitle: true
+      });
+
+      if (retryResult && retryResult.url) {
+        finalResult = retryResult;
+      }
+    } else {
+      console.log('[Lettertube] No different original title found or same as current. Keeping original listing result.');
+    }
+  }
+
+  if (finalResult && finalResult.url && finalResult.url.includes('/search/films/')) {
+    const searchPageResult = await resolveLetterboxdSearchPage(
+      finalResult.url, 
+      fullCleanTitle || (candidates.length > 0 ? candidates[0] : rawTitle), 
+      year, 
+      director
+    );
+    if (searchPageResult && searchPageResult.url && !searchPageResult.url.includes('/search/films/')) {
+      finalResult = searchPageResult;
+    }
+  }
+
+  return finalResult;
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -682,52 +950,21 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'searchMovie') {
     const { candidates = [], fullCleanTitle = '', year = null, description = '', director = [], cast = [], uploadDate = null, rawTitle = '' } = request;
-    console.log('[Lettertube] searchMovie received -> rawTitle:', rawTitle, 'mainTitle:', fullCleanTitle, 'year:', year, 'director:', director, 'cast:', cast, 'candidatos finais:', candidates);
+    const validCast = sanitizeCast(cast);
+    console.log('[Lettertube] searchMovie received -> rawTitle:', rawTitle, 'mainTitle:', fullCleanTitle, 'year:', year, 'director:', director, 'cast:', validCast, 'candidatos finais:', candidates);
     (async () => {
       try {
-        let finalResult = null;
-        let fallbackResult = null;
-
-        for (const candidate of candidates) {
-          console.log('[Lettertube] Background testing candidate:', candidate);
-          const match = await searchSingleCandidate(candidate, year, description, director, cast, uploadDate);
-          if (match && match.url) {
-            console.log('[Lettertube] Background found result for candidate:', candidate, match);
-            const isDirectUrl = !match.url.includes('/search/films/');
-            const reachesThreshold = (match.score >= 70 || candidate === candidates[0]);
-
-            if (isDirectUrl && reachesThreshold) {
-              const reason = `Chosen URL: ${match.url} - Reason: strong direct match achieved for candidate "${candidate}" passing score threshold and year/date criteria.`;
-              console.log('[Lettertube]', reason);
-              match.reason = reason;
-              finalResult = match;
-              break;
-            } else if (!isDirectUrl) {
-              console.log('[Lettertube] Candidate returned search URL ("/search/films/..."), storing as fallback and continuing candidate loop:', match.url);
-              if (!fallbackResult) {
-                const reason = `Fallback search URL: ${match.url} - Reason: search URL for candidate "${candidate}".`;
-                match.reason = reason;
-                fallbackResult = match;
-              }
-            } else {
-              if (!fallbackResult) {
-                fallbackResult = match;
-              }
-            }
-          }
-        }
-
-        if (!finalResult && fallbackResult) {
-          console.log('[Lettertube] No direct reliable URL broke the loop, using stored fallback result:', fallbackResult);
-          finalResult = fallbackResult;
-        }
-
-        const fallbackTerm = sanitizeSearchTerm(fullCleanTitle || (candidates.length > 0 ? candidates[0] : ''));
-        if (!finalResult && fallbackTerm) {
-          console.log('[Lettertube] Final candidates list:', candidates);
-          console.log('[Lettertube] Term used in Letterboxd fallback:', fallbackTerm);
-          finalResult = buildAdvancedLetterboxdSearch(fallbackTerm, year, director, cast);
-        }
+        const finalResult = await performMovieSearch({
+          candidates,
+          fullCleanTitle,
+          year,
+          description,
+          director,
+          cast: validCast,
+          uploadDate,
+          rawTitle,
+          retryOriginalTitle: false
+        });
 
         sendResponse(finalResult || { notFound: true });
       } catch (err) {

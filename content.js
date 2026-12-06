@@ -335,6 +335,30 @@
       return cleanName(trimmed);
     }
 
+    function getYouTubeChannelName() {
+      const selectors = [
+        'ytd-watch-metadata #owner #channel-name a',
+        '#owner yt-formatted-string#text a',
+        'ytd-channel-name yt-formatted-string a',
+        'ytd-channel-name a',
+        '#upload-info #channel-name a',
+        'meta[itemprop="author"]',
+        'meta[name="author"]'
+      ];
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (el) {
+          if (el.getAttribute && el.getAttribute('content')) {
+            return el.getAttribute('content').trim();
+          }
+          if (el.textContent && el.textContent.trim()) {
+            return el.textContent.trim();
+          }
+        }
+      }
+      return '';
+    }
+
     function isValidCastName(name) {
       if (!name || typeof name !== 'string') return false;
       const trimmed = name.trim();
@@ -348,10 +372,32 @@
       if (/^(a|an|the|o|um|uma)\b/i.test(trimmed)) return false;
 
       const lower = trimmed.toLowerCase();
+
+      // Reject if matches YouTube channel name
+      const channelName = getYouTubeChannelName();
+      if (channelName && channelName.trim()) {
+        const normChannel = channelName.trim().toLowerCase();
+        if (lower === normChannel || (normChannel.length > 2 && lower.includes(normChannel)) || (lower.length > 2 && normChannel.includes(lower))) {
+          return false;
+        }
+      }
+
+      // Reject if contains studio/distributor/channel terms
+      const forbiddenStudioTerms = ['pictures', 'studios', 'films', 'channel', 'entertainment', 'official'];
+      for (const term of forbiddenStudioTerms) {
+        if (lower.includes(term)) return false;
+      }
+
+      // Reject CamelCase colado sem espaço (e.g. "SonyPicturesBrasil")
+      if (!/\s/.test(trimmed) && /[a-zà-ú][A-ZÀ-Ú]/.test(trimmed)) {
+        return false;
+      }
+
       const words = lower.split(/\s+/).filter(Boolean);
       if (words.length < 1 || words.length > 4) return false;
 
       for (const word of words) {
+        if (/[a-zà-ú][A-ZÀ-Ú]/.test(word)) return false;
         if (socialCallTerms.includes(word)) return false;
         if (['and', 'e', 'the', 'da', 'de', 'do', 'of', 'for', 'in', 'on', 'at'].includes(word)) return false;
         if (word.length === 1 && !/^[a-zà-ú]$/.test(word)) return false;
