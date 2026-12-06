@@ -13,7 +13,7 @@ function normalize(str) {
     .trim();
 }
 
-function scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, videoYear, videoDescription, sitelinksCount) {
+function scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, videoYear, videoDescription, sitelinksCount, itemReleaseDate, uploadDate) {
   let score = 0;
   const targetTitle = normalize(cleanTitle);
 
@@ -69,6 +69,19 @@ function scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, videoY
     } else {
       score -= 20;
     }
+  } else if (!videoYear && uploadDate && itemReleaseDate) {
+    const upDate = new Date(uploadDate);
+    const relDate = new Date(itemReleaseDate);
+    if (!isNaN(upDate.getTime()) && !isNaN(relDate.getTime())) {
+      const twoMonthsBefore = new Date(upDate);
+      twoMonthsBefore.setMonth(twoMonthsBefore.getMonth() - 2);
+      const thirtyMonthsAfter = new Date(upDate);
+      thirtyMonthsAfter.setMonth(thirtyMonthsAfter.getMonth() + 30);
+      if (relDate >= twoMonthsBefore && relDate <= thirtyMonthsAfter) {
+        score += 35;
+        console.log('[Lettertube] Date bonus applied (+35 points) for candidate release date:', itemReleaseDate, 'around uploadDate:', uploadDate);
+      }
+    }
   }
 
   if (sitelinksCount !== undefined && sitelinksCount !== null) {
@@ -119,15 +132,17 @@ function extractOriginalTitle(claimsProp) {
 
 
 async function searchWikidata(queryInfo) {
-  const { cleanTitle, year, description } = queryInfo;
+  const { cleanTitle, year, description, uploadDate } = queryInfo;
   if (!cleanTitle) {
     console.log('[Lettertube] searchWikidata aborted: missing cleanTitle');
     return null;
   }
 
-  console.log('[Lettertube] searchWikidata starting for cleaned title:', cleanTitle, 'year:', year);
+  console.log('[Lettertube] searchWikidata starting for cleaned title:', cleanTitle, 'year:', year, 'uploadDate:', uploadDate);
 
-  const cacheKey = 'cache_v4_wikidata_' + cleanTitle + '_' + (year || 'noyear');
+  const uploadMonthKey = uploadDate ? uploadDate.substring(0, 7) : 'nodate';
+  let hadError = false;
+  const cacheKey = 'cache_v6_wikidata_' + cleanTitle + '_' + (year || 'noyear') + '_' + uploadMonthKey;
   try {
     const cached = await chrome.storage.local.get([cacheKey]);
     if (cached[cacheKey]) {
@@ -136,6 +151,7 @@ async function searchWikidata(queryInfo) {
     }
   } catch (e) {
     console.error('[Lettertube] Cache read error', e);
+    hadError = true;
   }
 
   const WIKIDATA_LANGS = ['pt', 'en', 'es', 'fr', 'de', 'it', 'ja'];
@@ -146,7 +162,10 @@ async function searchWikidata(queryInfo) {
     try {
       const searchUrl = 'https://www.wikidata.org/w/api.php?action=wbsearchentities&search=' + encodeURIComponent(cleanTitle) + '&language=' + lang + '&uselang=' + lang + '&type=item&limit=10&format=json&origin=*';
       const res = await fetch(searchUrl);
-      if (!res.ok) continue;
+      if (!res.ok) {
+        hadError = true;
+        continue;
+      }
       networkSuccess = true;
       const data = await res.json();
       if (data && data.search && Array.isArray(data.search)) {
@@ -156,11 +175,15 @@ async function searchWikidata(queryInfo) {
       }
     } catch (err) {
       console.error('[Lettertube] Error searching Wikidata in ' + lang, err);
+      hadError = true;
     }
   }
 
   if (allEntityIds.length === 0) {
-    if (!networkSuccess) return { error: 'NETWORK_ERROR' };
+    if (!networkSuccess) {
+      hadError = true;
+      return { error: 'NETWORK_ERROR' };
+    }
     return { notFound: true };
   }
 
@@ -171,46 +194,61 @@ async function searchWikidata(queryInfo) {
     try {
       const getUrl = 'https://www.wikidata.org/w/api.php?action=wbgetentities&ids=' + batchIds.join('|') + '&props=claims|labels|sitelinks&format=json&origin=*';
       const res = await fetch(getUrl);
-      if (!res.ok) continue;
+      if (!res.ok) {
+        hadError = true;
+        continue;
+      }
       networkSuccess = true;
       const data = await res.json();
       if (data && data.entities) {
         for (const qid of Object.keys(data.entities)) {
-          const entity = data.entities[qid];
-          if (!entity || entity.missing) continue;
-          const claims = entity.claims || {};
-          if (!claims['P6127'] && !claims['P4947']) continue;
+          try {
+            const entity = data.entities[qid];
+            if (!entity || entity.missing) continue;
+            const claims = entity.claims || {};
+            if (!claims['P6127'] && !claims['P4947'] && !claims['P345']) continue;
 
-          let itemYear = null;
-          const p577Val = extractClaimValueWithRank(claims['P577'])[0];
-          if (p577Val) {
-            const timeStr = typeof p577Val === 'string' ? p577Val : p577Val.time;
-            if (timeStr) {
-              const ym = timeStr.match(/\b(19\d\d|20\d\d)\b/);
-              if (ym) itemYear = ym[1];
+            let itemYear = null;
+            let itemReleaseDate = null;
+            const p577Val = extractClaimValueWithRank(claims['P577'])[0];
+            if (p577Val) {
+              const timeStr = typeof p577Val === 'string' ? p577Val : p577Val.time;
+              if (timeStr) {
+                const ym = timeStr.match(/\b(19\d\d|20\d\d)\b/);
+                if (ym) itemYear = ym[1];
+                const parsedDate = new Date(timeStr);
+                if (!isNaN(parsedDate.getTime())) {
+                  itemReleaseDate = parsedDate;
+                }
+              }
             }
+
+            const originalTitles = extractClaimValuesWithRank(claims['P1476']);
+            const sitelinksCount = entity.sitelinks ? Object.keys(entity.sitelinks).length : 0;
+            const labels = entity.labels || {};
+            const originalTitlePropVal = extractOriginalTitle(claims['P1476']);
+            const displayTitle = originalTitlePropVal || labels['en']?.value || labels['pt']?.value || Object.values(labels)[0]?.value || cleanTitle;
+
+            const score = scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, year, description, sitelinksCount, itemReleaseDate, uploadDate);
+
+            candidates.push({
+              id: qid,
+              title: displayTitle,
+              year: itemYear,
+              releaseDate: itemReleaseDate,
+              score: score,
+              sitelinks: sitelinksCount,
+              entity: entity
+            });
+          } catch (entityErr) {
+            console.error('[Lettertube] Error processing entity ' + qid, entityErr);
+            hadError = true;
           }
-
-          const originalTitles = extractClaimValuesWithRank(claims['P1476']);
-          const sitelinksCount = entity.sitelinks ? Object.keys(entity.sitelinks).length : 0;
-          const labels = entity.labels || {};
-          const originalTitlePropVal = extractOriginalTitle(claims['P1476']);
-          const displayTitle = originalTitlePropVal || labels['en']?.value || labels['pt']?.value || Object.values(labels)[0]?.value || cleanTitle;
-
-          const score = scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, year, description, sitelinksCount);
-
-          candidates.push({
-            id: qid,
-            title: displayTitle,
-            year: itemYear,
-            score: score,
-            sitelinks: sitelinksCount,
-            entity: entity
-          });
         }
       }
     } catch (err) {
       console.error('[Lettertube] Error fetching Wikidata entities batch', err);
+      hadError = true;
     }
   }
 
@@ -229,56 +267,88 @@ async function searchWikidata(queryInfo) {
   if (candidates.length > 0 && candidates[0].score >= 35) {
     const best = candidates[0];
 
-    if (!year && candidates.length >= 2) {
-      const diff = best.score - candidates[1].score;
-      if (diff < 10) {
-        console.log('[Lettertube] Score difference between 1st and 2nd is < 10 (' + diff + ') and no year provided. Returning Letterboxd search URL.');
-        result = {
-          url: 'https://letterboxd.com/search/films/' + encodeURIComponent(cleanTitle) + '/',
-          title: cleanTitle,
-          score: best.score
-        };
+    let suspicionTriggered = false;
+    if (!year && uploadDate) {
+      const upDate = new Date(uploadDate);
+      const oneYearAgo = new Date();
+      oneYearAgo.setMonth(oneYearAgo.getMonth() - 12);
+      const isUploadedRecently = !isNaN(upDate.getTime()) && upDate >= oneYearAgo;
+
+      if (isUploadedRecently && best.releaseDate) {
+        const relDate = new Date(best.releaseDate);
+        if (!isNaN(relDate.getTime())) {
+          const diffMonths = (upDate.getFullYear() - relDate.getFullYear()) * 12 + (upDate.getMonth() - relDate.getMonth());
+          if (diffMonths > 24) {
+            suspicionTriggered = true;
+            console.log('[Lettertube] Suspicion rule triggered: video uploaded in the last 12 months but best candidate is released > 24 months before uploadDate.');
+          }
+        }
       }
     }
 
-    if (!result) {
-      const entity = best.entity;
-      const claims = entity.claims || {};
-      const p6127Val = extractClaimValueWithRank(claims['P6127'])[0];
-      let url = null;
-      if (p6127Val !== null && p6127Val !== undefined) {
-        url = 'https://letterboxd.com/film/' + p6127Val + '/';
-      } else {
-        const p4947Val = extractClaimValueWithRank(claims['P4947'])[0];
-        if (p4947Val !== null && p4947Val !== undefined) {
-          url = 'https://letterboxd.com/tmdb/' + p4947Val;
+    if (suspicionTriggered) {
+      result = {
+        url: 'https://letterboxd.com/search/films/' + encodeURIComponent(cleanTitle) + '/',
+        title: cleanTitle,
+        score: best.score
+      };
+    } else {
+      if (!year && candidates.length >= 2) {
+        const diff = best.score - candidates[1].score;
+        if (diff < 10) {
+          console.log('[Lettertube] Score difference between 1st and 2nd is < 10 (' + diff + ') and no year provided. Returning Letterboxd search URL.');
+          result = {
+            url: 'https://letterboxd.com/search/films/' + encodeURIComponent(cleanTitle) + '/',
+            title: cleanTitle,
+            score: best.score
+          };
         }
       }
-      if (url) {
-        result = { url, title: best.title, score: best.score };
+
+      if (!result) {
+        const entity = best.entity;
+        const claims = entity.claims || {};
+        const p6127Val = extractClaimValueWithRank(claims['P6127'])[0];
+        let url = null;
+        if (p6127Val !== null && p6127Val !== undefined) {
+          url = 'https://letterboxd.com/film/' + p6127Val + '/';
+        } else {
+          const p4947Val = extractClaimValueWithRank(claims['P4947'])[0];
+          if (p4947Val !== null && p4947Val !== undefined) {
+            url = 'https://letterboxd.com/tmdb/' + p4947Val;
+          } else {
+            const p345Val = extractClaimValueWithRank(claims['P345'])[0];
+            if (p345Val !== null && p345Val !== undefined) {
+              url = 'https://letterboxd.com/imdb/' + p345Val;
+            }
+          }
+        }
+        if (url) {
+          result = { url, title: best.title, score: best.score };
+        }
       }
     }
   }
 
   if (!result) {
-    if (!networkSuccess) return { error: 'NETWORK_ERROR' };
+    if (!networkSuccess || hadError) return { error: 'NETWORK_ERROR' };
     result = { notFound: true };
   }
 
-  if (!(result && result.url && result.url.includes('/search/films/'))) {
+  if (!hadError && !(result && result.url && result.url.includes('/search/films/')) && !result.error) {
     try {
       await chrome.storage.local.set({ [cacheKey]: result });
     } catch (e) {
       console.error('[Lettertube] Cache write error', e);
     }
   } else {
-    console.log('[Lettertube] Skipping cache write for ambiguous search result URL:', result.url);
+    console.log('[Lettertube] Skipping cache write due to error or ambiguous search result URL:', result);
   }
   return result;
 }
 
-async function searchSingleCandidate(candidate, year, description) {
-  let res = await searchWikidata({ cleanTitle: candidate, year, description });
+async function searchSingleCandidate(candidate, year, description, uploadDate) {
+  let res = await searchWikidata({ cleanTitle: candidate, year, description, uploadDate });
   if (res && res.url) {
     return res;
   }
@@ -302,12 +372,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         const candidates = request.candidates || (request.cleanTitle ? [request.cleanTitle] : []);
         const year = request.year;
         const description = request.description;
+        const uploadDate = request.uploadDate;
 
         let finalResult = null;
 
         for (const candidate of candidates) {
           console.log('[Lettertube] Background testing candidate:', candidate);
-          const match = await searchSingleCandidate(candidate, year, description);
+          const match = await searchSingleCandidate(candidate, year, description, uploadDate);
           if (match && match.url) {
             console.log('[Lettertube] Background found strong result for candidate:', candidate, match);
             finalResult = match;

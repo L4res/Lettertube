@@ -6,6 +6,7 @@
   let cachedMovieResponse = null;
   let activeObserver = null;
   let observerTimeout = null;
+  let uploadDateCache = {};
   console.log('[Lettertube] Content script injected into YouTube page:', location.href);
   
   let currentMovieData = { videoId: null, title: null, url: null, status: "none" };
@@ -484,11 +485,45 @@
         return;
       }
 
+      let uploadDate = null;
+      let origin = "null";
+      if (uploadDateCache[videoId] !== undefined) {
+        uploadDate = uploadDateCache[videoId];
+        origin = uploadDate ? "fetch" : "null";
+      } else {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 5000);
+          const res = await fetch(location.origin + "/watch?v=" + videoId, { signal: controller.signal });
+          clearTimeout(timeoutId);
+          if (res.ok) {
+            const html = await res.text();
+            const match1 = html.match(/"uploadDate":"([^"]+)"/);
+            if (match1 && match1[1]) {
+              uploadDate = match1[1];
+              origin = "fetch";
+            } else {
+              const match2 = html.match(/itemprop="uploadDate" content="([^"]+)"/);
+              if (match2 && match2[1]) {
+                uploadDate = match2[1];
+                origin = "fetch";
+              }
+            }
+          }
+        } catch (err) {
+          uploadDate = null;
+          origin = "null";
+        }
+        uploadDateCache[videoId] = uploadDate;
+      }
+      console.log('[Lettertube] uploadDate:', uploadDate, 'origin:', origin);
+
       const response = await sendMessageWithRetry({
         action: 'searchMovie',
         candidates,
         year,
-        description
+        description,
+        uploadDate
       });
 
       console.log('[Lettertube] Response received from background:', response);
