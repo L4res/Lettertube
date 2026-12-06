@@ -52,37 +52,48 @@
     let year = yearMatch ? yearMatch[1] : null;
 
     const versionLanguageKeywords = [
-      'trailer', 'teaser', 'tráiler', 'legendado', 'dublado', 'italiano', 'português', 'portugues',
+      'trailer', 'teaser', 'tráiler', 'bande-annonce', 'avance', 
+      'preview', 'spot', 'clip oficial', 'official clip', 'legendado', 'dublado', 'italiano', 'português', 'portugues',
       'inglês', 'ingles', 'espanhol', 'english', 'subtitled', 'dubbed', 'version',
       'versão', 'vf', 'vostfr'
     ];
 
-    let titleToSplit = rawTitle;
-    const kwRegexStr = versionLanguageKeywords.map(k => k.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')).join('|');
-    const groupRegex = new RegExp(`[\\(\\[][^\\(\\)]*?\\b(?:${kwRegexStr})\\b[^\\(\\)]*?[\\)\\]]`, 'gi');
-    titleToSplit = titleToSplit.replace(groupRegex, ' ');
+    const standaloneKwRegex = new RegExp(`\\b(?:${versionLanguageKeywords.map(k => k.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')).join('|')})\\b`, 'gi');
+    const groupRegex = new RegExp(`[\\(\\[][^\\(\\)]*?\\b(?:${versionLanguageKeywords.map(k => k.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')).join('|')})\\b[^\\(\\)]*?[\\)\\]]`, 'gi');
 
-    const rawParts = titleToSplit.split(/\s+[\/|–\-lI]\s+/);
+    const junkPatterns = [
+      /\b(official|oficial)\s+(trailer|teaser|clip|video|mv)\b/gi,
+      /\b(oficial|official)\b/gi,
+      /\bh\.?d\.?\b/gi, /\b4k\b/gi, /\b8k\b/gi, /\buhd\b/gi,
+      /\bdual\s+audio\b/gi,
+      /\bcompleto\b/gi, /\bfull\s+movie\b/gi,
+      /[\(\[]\b(19\d\d|20\d\d)\b[\)\]]/g,
+      /\b(19\d\d|20\d\d)\b/g,
+      /\b(extended\s+cut|director'?s\s+cut|imax)\b/gi,
+      /[#\(\)\[\]]/g
+    ];
+
     const candidatesSet = [];
+
+    // 1. Generate full clean candidate first (e.g. "Thomas Crown - A Arte Do Crime" without suffixes)
+    let fullCleanBase = rawTitle.replace(groupRegex, ' ');
+    fullCleanBase = fullCleanBase.replace(standaloneKwRegex, ' ');
+    for (const pattern of junkPatterns) {
+      fullCleanBase = fullCleanBase.replace(pattern, ' ');
+    }
+    let fullCleanCandidate = fullCleanBase.replace(/\s+/g, ' ').trim();
+    if (fullCleanCandidate) {
+      candidatesSet.push(fullCleanCandidate);
+    }
+
+    // 2. Also include split parts for flexibility
+    let titleToSplit = rawTitle.replace(groupRegex, ' ');
+    const rawParts = titleToSplit.split(/\s+[\/|–\-lI]\s+/);
 
     for (const part of rawParts) {
       if (!part || !part.trim()) continue;
       let partClean = part;
-
-      const standaloneKwRegex = new RegExp(`\\b(?:${kwRegexStr})\\b`, 'gi');
       partClean = partClean.replace(standaloneKwRegex, ' ');
-
-      const junkPatterns = [
-        /\b(official|oficial)\s+(trailer|teaser|clip|video|mv)\b/gi,
-        /\b(oficial|official)\b/gi,
-        /\bh\.?d\.?\b/gi, /\b4k\b/gi, /\b8k\b/gi, /\buhd\b/gi,
-        /\bdual\s+audio\b/gi,
-        /\bcompleto\b/gi, /\bfull\s+movie\b/gi,
-        /[\(\[]\b(19\d\d|20\d\d)\b[\)\]]/g,
-        /\b(19\d\d|20\d\d)\b/g,
-        /\b(extended\s+cut|director'?s\s+cut|imax)\b/gi,
-        /[#\(\)\[\]]/g
-      ];
 
       for (const pattern of junkPatterns) {
         partClean = partClean.replace(pattern, ' ');

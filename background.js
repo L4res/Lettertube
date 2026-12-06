@@ -64,22 +64,41 @@ function scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, videoY
   if (videoYear && itemYear) {
     if (itemYear === videoYear) {
       score += 30;
+      console.log('[Lettertube] Exact year match bonus (+30 points) for itemYear:', itemYear, 'videoYear:', videoYear);
     } else if (Math.abs(parseInt(itemYear) - parseInt(videoYear)) <= 1) {
       score += 15;
+      console.log('[Lettertube] Close year match bonus (+15 points) for itemYear:', itemYear, 'videoYear:', videoYear);
     } else {
       score -= 20;
+      console.log('[Lettertube] Year mismatch penalty (-20 points) for itemYear:', itemYear, 'videoYear:', videoYear);
     }
-  } else if (!videoYear && uploadDate && itemReleaseDate) {
+  } else if (uploadDate && itemReleaseDate) {
     const upDate = new Date(uploadDate);
     const relDate = new Date(itemReleaseDate);
     if (!isNaN(upDate.getTime()) && !isNaN(relDate.getTime())) {
-      const twoMonthsBefore = new Date(upDate);
-      twoMonthsBefore.setMonth(twoMonthsBefore.getMonth() - 2);
-      const thirtyMonthsAfter = new Date(upDate);
-      thirtyMonthsAfter.setMonth(thirtyMonthsAfter.getMonth() + 30);
-      if (relDate >= twoMonthsBefore && relDate <= thirtyMonthsAfter) {
-        score += 35;
-        console.log('[Lettertube] Date bonus applied (+35 points) for candidate release date:', itemReleaseDate, 'around uploadDate:', uploadDate);
+      const upYear = upDate.getFullYear();
+      const relYear = relDate.getFullYear();
+      const yearDiff = upYear - relYear;
+
+      console.log('[Lettertube] Testing candidate releaseDate:', itemReleaseDate, 'against uploadDate:', uploadDate, '(yearDiff:', yearDiff, 'years)');
+
+      if (yearDiff > 5) {
+        const targetWordsCount = cleanTitle.trim().split(/\s+/).length;
+        if (targetWordsCount > 2) {
+          score -= 35;
+          console.log('[Lettertube] Penalty applied (-35 points) because uploadDate is recent but candidate releaseDate is old (', relYear, ') and cleanTitle has subtitle/differentiator:', cleanTitle);
+        } else {
+          console.log('[Lettertube] No date bonus applied for old candidate on recent upload.');
+        }
+      } else {
+        const twoMonthsBefore = new Date(upDate);
+        twoMonthsBefore.setMonth(twoMonthsBefore.getMonth() - 2);
+        const thirtyMonthsAfter = new Date(upDate);
+        thirtyMonthsAfter.setMonth(thirtyMonthsAfter.getMonth() + 30);
+        if (relDate >= twoMonthsBefore && relDate <= thirtyMonthsAfter) {
+          score += 35;
+          console.log('[Lettertube] Date bonus applied (+35 points) for candidate release date:', itemReleaseDate, 'around uploadDate:', uploadDate);
+        }
       }
     }
   }
@@ -89,6 +108,7 @@ function scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, videoY
     score += sitelinksBonus;
   }
 
+  console.log('[Lettertube] Scored candidate:', cleanTitle, 'Score:', score);
   return score;
 }
 
@@ -144,14 +164,13 @@ async function searchWikidata(queryInfo) {
   let hadError = false;
   const cacheKey = 'cache_v6_wikidata_' + cleanTitle + '_' + (year || 'noyear') + '_' + uploadMonthKey;
   try {
-    const cached = await chrome.storage.local.get([cacheKey]);
-    if (cached[cacheKey]) {
+    const cached = await chrome.storage.session.get([cacheKey]);
+    if (cached && cached[cacheKey]) {
       console.log('[Lettertube] Wikidata search result found in cache');
       return cached[cacheKey];
     }
   } catch (e) {
     console.error('[Lettertube] Cache read error', e);
-    hadError = true;
   }
 
   const WIKIDATA_LANGS = ['pt', 'en', 'es', 'fr', 'de', 'it', 'ja'];
@@ -255,10 +274,11 @@ async function searchWikidata(queryInfo) {
   candidates.sort((a, b) => b.score - a.score);
 
   const top5 = candidates.slice(0, 5);
-  console.log('[Lettertube] Top 5 candidates for search "' + cleanTitle + '":', top5.map(c => ({
+  console.log('[Lettertube] All candidates tested and sorted for search "' + cleanTitle + '":', candidates.map(c => ({
     id: c.id,
     title: c.title,
     year: c.year,
+    releaseDate: c.releaseDate ? c.releaseDate.toISOString().substring(0, 10) : 'none',
     score: Math.round(c.score * 100) / 100,
     sitelinks: c.sitelinks
   })));
@@ -280,7 +300,7 @@ async function searchWikidata(queryInfo) {
           const diffMonths = (upDate.getFullYear() - relDate.getFullYear()) * 12 + (upDate.getMonth() - relDate.getMonth());
           if (diffMonths > 24) {
             suspicionTriggered = true;
-            console.log('[Lettertube] Suspicion rule triggered: video uploaded in the last 12 months but best candidate is released > 24 months before uploadDate.');
+            console.log('[Lettertube] Suspicion rule triggered: video uploaded recently but best candidate is released > 24 months before uploadDate (candidate release:', best.releaseDate, ', uploadDate:', uploadDate, '). Falling back to Letterboxd search.');
           }
         }
       }
@@ -295,8 +315,12 @@ async function searchWikidata(queryInfo) {
     } else {
       if (!year && candidates.length >= 2) {
         const diff = best.score - candidates[1].score;
-        if (diff < 10) {
-          console.log('[Lettertube] Score difference between 1st and 2nd is < 10 (' + diff + ') and no year provided. Returning Letterboxd search URL.');
+        const bestRelYear = best.releaseDate ? new Date(best.releaseDate).getFullYear() : null;
+        const upYear = uploadDate ? new Date(uploadDate).getFullYear() : null;
+        const isBestOld = bestRelYear && upYear && (upYear - bestRelYear > 5);
+
+        if (diff < 15 || isBestOld) {
+          console.log('[Lettertube] Remake/ambiguity check: diff between 1st and 2nd is ' + diff + ' (< 15) or best candidate is old (' + bestRelYear + ') for recent upload (' + upYear + ') with no year provided. Reason: fallback to Letterboxd search URL.');
           result = {
             url: 'https://letterboxd.com/search/films/' + encodeURIComponent(cleanTitle) + '/',
             title: cleanTitle,
@@ -324,6 +348,7 @@ async function searchWikidata(queryInfo) {
           }
         }
         if (url) {
+          console.log('[Lettertube] Chosen candidate:', best.title, 'Release Date:', best.releaseDate, 'URL:', url, 'Reason: highest score passing ambiguity and date checks.');
           result = { url, title: best.title, score: best.score };
         }
       }
@@ -331,13 +356,14 @@ async function searchWikidata(queryInfo) {
   }
 
   if (!result) {
+    console.log('[Lettertube] No candidate met criteria or score threshold (>=35). Reason: fallback / notFound.');
     if (!networkSuccess || hadError) return { error: 'NETWORK_ERROR' };
     result = { notFound: true };
   }
 
   if (!hadError && !(result && result.url && result.url.includes('/search/films/')) && !result.error) {
     try {
-      await chrome.storage.local.set({ [cacheKey]: result });
+      await chrome.storage.session.set({ [cacheKey]: result });
     } catch (e) {
       console.error('[Lettertube] Cache write error', e);
     }
