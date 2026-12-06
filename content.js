@@ -454,7 +454,7 @@
               isSocialOrCall = true;
             }
             if (isSocialOrCall) {
-              continue;
+              break;
             }
 
             extractNamesFromSegment(nextLine, castMembers, true);
@@ -675,8 +675,8 @@
     btn.innerHTML = `
       <svg width="24" height="24" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" style="display: block;">
         <circle cx="36" cy="64" r="28" fill="#ff8000" />
-        <circle cx="64" cy="64" r="28" fill="#40bcf4" />
-        <circle cx="92" cy="64" r="28" fill="#ff0000" />
+        <circle cx="92" cy="64" r="28" fill="#40bcf4" />
+        <circle cx="64" cy="64" r="28" fill="#ff0000" />
         <polygon points="54,44 82,64 54,84" fill="#ffffff" />
       </svg>
     `;
