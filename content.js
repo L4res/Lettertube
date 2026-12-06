@@ -269,136 +269,207 @@
     const castMembers = new Set();
     let extractedYear = null;
 
-    let normalizedDesc = description;
-    const labelKeywords = [
+    const allKnownLabels = [
       'release date', 'in theaters', 'coming soon', 'data de lançamento', 'estreia', 'release',
-      'directed by', 'director', 'direção', 'dirigido por', 'realização', 'realizado por', 'diretto da', 'regia di', 'réalisé par', 'dir\\.',
-      'starring', 'with', 'cast', 'featuring', 'estrelando', 'com', 'elenco', 'reparto', 'con', 'avec', 'actors'
+      'written and directed by', 'written & directed by', 'a film by', 'film by',
+      'directed by', 'director', 'direção', 'dirigido por', 'realização', 'realizado por', 'diretto da', 'regia di', 'réalisé par', 'dir\\.', 'diretor', 'direção de',
+      'starring', 'with', 'cast', 'featuring', 'estrelando', 'com', 'elenco', 'reparto', 'con', 'avec', 'actors',
+      'with:', 'cast:', 'com:', 'elenco:', 'reparto:', 'con:', 'avec:', 'actors:', 'director:', 'diretor:', 'realização:'
     ];
-    for (const kw of labelKeywords) {
-      const regex = new RegExp(`(^|\\s+)(${kw}\\s*[:-])`, 'gi');
-      normalizedDesc = normalizedDesc.replace(regex, '\n$2');
+
+    let normalizedDesc = description;
+    const sortedLabels = [...allKnownLabels].sort((a, b) => b.length - a.length);
+    for (const kw of sortedLabels) {
+      const cleanKw = kw.replace(/[:]/g, '').trim();
+      const escapedKw = cleanKw.replace(/[-\/\\^$*+?.()|[\]{}]/g, (m) => m === '\\' ? '\\' : '\\' + m);
+      normalizedDesc = normalizedDesc.replace(new RegExp(`(^|\\s+)(${escapedKw})\\b(\\s*[:-]?)`, 'gi'), '\n$2$3');
     }
 
     const lines = normalizedDesc.split(/[\r\n]+/);
-
     const dateKeywords = ['release date', 'data de lançamento', 'estreia', 'in theaters', 'coming soon', 'release'];
     const directorKeywords = [
-      'directed by', 'director:', 'dirigido por', 'direção de', 'diretor:', 
-      'realização:', 'realizado por', 'diretto da', 'regia di', 'réalisé par', 'dir.'
+      'written and directed by', 'written & directed by', 'a film by', 'film by',
+      'directed by', 'director', 'direção', 'dirigido por', 'realização', 'realizado por', 'diretto da', 'regia di', 'réalisé par', 'dir\\.', 'diretor', 'direção de', 'director:', 'diretor:', 'realização:'
+    ];
+    const castKeywords = [
+      'starring:', 'cast:', 'elenco:', 'estrelando:', 'actors:', 'reparto:',
+      'with:', 'com:', 'con:', 'avec:',
+      'starring', 'cast', 'elenco', 'estrelando', 'actors', 'reparto'
     ];
 
-    const castKeywords = [
-      'starring', 'with:', 'cast:', 'featuring', 'estrelando', 'com:', 
-      'elenco:', 'reparto:', 'con:', 'avec:', 'actors:'
+    const socialCallTerms = [
+      'connect', 'follow', 'subscribe', 'online', 'trailer', 'official', 
+      'website', 'tickets', 'watch', 'stream', 'instagram', 'facebook', 
+      'twitter', 'x.com', 'in theaters', 'http', 'https', 'www', 'youtube', 
+      'tiktok', 'spotify', 'patreon', 'discord', 'telegram', 'twitch', 
+      'snapchat', 'linktree', 'oficial', 'hd', '4k', 'sub', 'dub', 'legendado', 
+      'dublado', 'cinemas', 'theater', 'theaters', 'cinema', 'ticket', 
+      'ingressos', 'streaming', 'playlist', 'channel', 'canal', 'movie', 'film', 'filme'
     ];
 
     function cleanName(raw) {
       if (!raw) return '';
       return raw
-        .replace(/\.\.\./g, ' ')
-        .replace(/…/g, ' ')
-        .replace(/https?:\/\/\S+/g, '')
-        .replace(/#\w+/g, '')
-        .replace(/@\w+/g, '')
+        .replace(/\.\.\./g, ' ').replace(/…/g, ' ')
+        .replace(/https?:\/\/\S+/g, '').replace(/#\w+/g, '').replace(/@\w+/g, '')
         .replace(/[\(\)\[\]\{\}\"\'\/\\\|\-–—]/g, ' ')
         .replace(/\b(trailer|official|oficial|movie|film|filme|hd|4k|sub|dub|legendado|dublado)\b/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .replace(/[\.,;:!]+$/, '');
+        .replace(/^\s*[:\-]\s*/, '').replace(/\s+/g, ' ').trim().replace(/[\.,;:!]+$/, '');
+    }
+
+    function extractActorName(raw) {
+      if (!raw) return '';
+      let trimmed = raw.trim();
+      const parenMatch = trimmed.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+      if (parenMatch) {
+        const outside = parenMatch[1].trim();
+        const inside = parenMatch[2].trim();
+        if (inside && isValidCastName(inside)) {
+          trimmed = inside;
+        } else if (outside && isValidCastName(outside)) {
+          trimmed = outside;
+        } else {
+          trimmed = inside || outside;
+        }
+      }
+      return cleanName(trimmed);
+    }
+
+    function isValidCastName(name) {
+      if (!name || typeof name !== 'string') return false;
+      const trimmed = name.trim();
+      if (trimmed.length < 3) return false;
+      if (!/^[A-ZÀ-Ú]/.test(trimmed)) return false;
+      if (/\d/.test(trimmed)) return false;
+      if (/[0-9.,;:!?"\/\\|()\[\]{}#@_+=*&^%$~<>?]/g.test(trimmed)) return false;
+      if (/^[-']|[-']$|--|''/.test(trimmed)) return false;
+
+      // Reject if starts with articles
+      if (/^(a|an|the|o|um|uma)\b/i.test(trimmed)) return false;
+
+      const lower = trimmed.toLowerCase();
+      const words = lower.split(/\s+/).filter(Boolean);
+      if (words.length < 1 || words.length > 4) return false;
+
+      for (const word of words) {
+        if (socialCallTerms.includes(word)) return false;
+        if (['and', 'e', 'the', 'da', 'de', 'do', 'of', 'for', 'in', 'on', 'at'].includes(word)) return false;
+        if (word.length === 1 && !/^[a-zà-ú]$/.test(word)) return false;
+      }
+
+      return true;
+    }
+
+    function extractNamesFromSegment(segment, targetSet, isCast = false) {
+      if (!segment) return;
+      let earliestIndex = segment.length;
+      const lowerSegment = segment.toLowerCase();
+      for (const otherKw of allKnownLabels) {
+        const cleanOther = otherKw.replace(/[:]/g, '').trim();
+        const match = lowerSegment.match(new RegExp(`\\b${cleanOther.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')}\\b`, 'i'));
+        if (match && match.index > 0 && match.index < earliestIndex) {
+          earliestIndex = match.index;
+        }
+      }
+      if (earliestIndex < segment.length) segment = segment.substring(0, earliestIndex);
+
+      for (const n of segment.split(/[,;&]|\band\b|\be\b/i)) {
+        const processedName = isCast ? extractActorName(n) : cleanName(n);
+        if (processedName) {
+          if (/^[A-ZÀ-Ú]/.test(processedName)) {
+            if (isCast) {
+              if (isValidCastName(processedName)) targetSet.add(processedName);
+            } else {
+              if (!/\b(and|e|the|da|de|do)\b/i.test(processedName)) targetSet.add(processedName);
+            }
+          }
+        }
+      }
     }
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].toLowerCase();
-
       for (const dkw of dateKeywords) {
         if (line.includes(dkw)) {
-          const yearMatch = lines[i].match(/\b(19\d\d|20\d\d)\b/);
-          if (yearMatch && !extractedYear) {
-            extractedYear = yearMatch[1];
-          }
+          const ym = lines[i].match(/\b(19\d\d|20\d\d)\b/);
+          if (ym && !extractedYear) extractedYear = ym[1];
         }
       }
-
-      for (const kw of directorKeywords) {
-        if (line.includes(kw)) {
-          let idx = line.indexOf(kw) + kw.length;
-          let segment = lines[i].substring(idx);
-          if ((!segment || segment.trim().length < 2) && i + 1 < lines.length) {
-            segment = lines[i + 1];
-          }
-          if (segment) {
-            const names = segment.split(/[,;&]|\band\b|\be\b/i);
-            for (const n of names) {
-              const cleaned = cleanName(n);
-              const hasEllipsis = n.includes('...') || n.includes('…') || cleaned.includes('...') || cleaned.includes('…');
-              const words = cleaned.split(/\s+/).filter(Boolean);
-              const looksTruncated = hasEllipsis || words.some(w => w.length === 1 && !/^[A-ZÀ-Ú]$/.test(w));
-
-              if (
-                cleaned && 
-                !hasEllipsis && 
-                !looksTruncated &&
-                cleaned.length >= 3 && 
-                !/\b(and|e|the|da|de|do)\b/i.test(cleaned) &&
-                words.length >= 1 && 
-                words.length <= 4
-              ) {
-                if (/^[A-ZÀ-Ú]/.test(cleaned)) {
-                  directors.add(cleaned);
-                }
-              }
-            }
-          }
+      for (const dkw of directorKeywords) {
+        const cleanDkw = dkw.replace(/[:]/g, '').trim();
+        const match = line.match(new RegExp(`\\b${cleanDkw.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')}\\b`, 'i'));
+        if (match) {
+          let seg = lines[i].substring(match.index + match[0].length);
+          if ((!seg || seg.trim().length < 2) && i + 1 < lines.length) seg = lines[i + 1];
+          extractNamesFromSegment(seg, directors, false);
         }
       }
-
-      for (const kw of castKeywords) {
-        if (line.includes(kw)) {
-          let idx = line.indexOf(kw) + kw.length;
-          let segment = lines[i].substring(idx);
-          if ((!segment || segment.trim().length < 2) && i + 1 < lines.length) {
-            segment = lines[i + 1];
+      for (const ckw of castKeywords) {
+        const hasColon = ckw.endsWith(':');
+        const cleanCkw = ckw.replace(/[:]/g, '').trim();
+        const escapedCkw = cleanCkw.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
+        const regex = hasColon
+          ? new RegExp(`\\b${escapedCkw}\\b`, 'i')
+          : new RegExp(`^\\s*${escapedCkw}\\b\\s*[:\\-]?`, 'i');
+        const match = line.match(regex);
+        if (match) {
+          let seg = lines[i].substring(match.index + match[0].length);
+          if (seg && seg.trim().length >= 2) {
+            extractNamesFromSegment(seg, castMembers, true);
           }
-          if (segment) {
-            const names = segment.split(/[,;&]|\band\b|\be\b/i);
-            for (const n of names) {
-              const cleaned = cleanName(n);
-              const hasEllipsis = n.includes('...') || n.includes('…') || cleaned.includes('...') || cleaned.includes('…');
-              const words = cleaned.split(/\s+/).filter(Boolean);
-              const looksTruncated = hasEllipsis || words.some(w => w.length === 1 && !/^[A-ZÀ-Ú]$/.test(w));
 
-              if (
-                cleaned && 
-                !hasEllipsis && 
-                !looksTruncated &&
-                cleaned.length >= 3 && 
-                !/\b(and|e|the|da|de|do)\b/i.test(cleaned) &&
-                words.length >= 1 && 
-                words.length <= 4
-              ) {
-                if (/^[A-ZÀ-Ú]/.test(cleaned)) {
-                  castMembers.add(cleaned);
-                }
+          for (let j = i + 1; j < lines.length; j++) {
+            const nextLine = lines[j];
+            const trimmedNext = nextLine ? nextLine.trim() : '';
+
+            if (!trimmedNext) {
+              break;
+            }
+
+            let isNewLabel = false;
+            const lowerNext = trimmedNext.toLowerCase();
+            for (const label of allKnownLabels) {
+              const cleanLabel = label.replace(/[:]/g, '').trim();
+              const labelRegex = new RegExp(`\\b${cleanLabel.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')}\\b`, 'i');
+              if (labelRegex.test(lowerNext)) {
+                isNewLabel = true;
+                break;
               }
             }
+            if (!isNewLabel && /^[a-zA-ZÀ-Ú\s]+:/.test(trimmedNext)) {
+              isNewLabel = true;
+            }
+            if (isNewLabel) {
+              break;
+            }
+
+            let isSocialOrCall = false;
+            for (const term of socialCallTerms) {
+              if (new RegExp(`\\b${term}\\b`, 'i').test(lowerNext)) {
+                isSocialOrCall = true;
+                break;
+              }
+            }
+            if (trimmedNext.includes('http://') || trimmedNext.includes('https://') || trimmedNext.includes('@') || trimmedNext.includes('www.')) {
+              isSocialOrCall = true;
+            }
+            if (isSocialOrCall) {
+              continue;
+            }
+
+            extractNamesFromSegment(nextLine, castMembers, true);
+            i = j;
           }
         }
       }
     }
 
-    const directorArr = Array.from(directors);
     const castArr = Array.from(castMembers);
+    for (const castName of castArr) directors.delete(castName);
+    const directorArr = Array.from(directors);
 
-    console.log('[Lettertube] Extracted year from description:', extractedYear);
-    console.log('[Lettertube] Extracted from description - Director (full array):', directorArr, 'Cast (full array):', castArr);
-
-    return {
-      director: directorArr,
-      cast: castArr,
-      descriptionExcerpt,
-      extractedYear
-    };
+    console.log('[Lettertube] Extracted year:', extractedYear, 'Director:', directorArr, 'Cast:', castArr);
+    return { director: directorArr, cast: castArr, descriptionExcerpt, extractedYear };
   }
 
   async function getVideoTitleAndMetadata(videoId) {
