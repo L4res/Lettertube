@@ -13,6 +13,7 @@
   ],
   "host_permissions": [
     "https://www.wikidata.org/*",
+    "https://letterboxd.com/*",
     "https://*.youtube.com/*",
     "https://www.google.com/*",
     "https://*.google.com/*"

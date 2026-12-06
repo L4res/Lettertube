@@ -25,65 +25,72 @@ function createSlug(str) {
     .replace(/--+/g, '-');
 }
 
+const forbiddenProductionTerms = [
+  'produziram', 'produzido', 'produção', 'produzindo', 'producer', 'producers', 'production',
+  'roteiro', 'screenplay', 'written', 'escrito', 'writer', 'writers',
+  'elenco', 'cast', 'equipe', 'crew',
+  'diretor de fotografia', 'cinematography', 'director of photography', 'fotografia',
+  'compositor', 'music', 'composer', 'soundtrack', 'trilha sonora',
+  'figurinista', 'costume', 'costumes',
+  'editor', 'montagem', 'editing',
+  'stunt', 'dublagem', 'dubbed', 'dub', 'voz', 'voice',
+  'realização', 'realizado', 'dirigido', 'directed', 'diretor', 'director', 'direção',
+  'estrelando', 'starring', 'com', 'with', 'actors', 'actress', 'reparto', 'con', 'avec',
+  'trailer', 'official', 'oficial', 'filme', 'movie', 'film',
+  'pictures', 'studios', 'films', 'channel', 'entertainment'
+];
+
+function sanitizeNameString(name) {
+  if (!name || typeof name !== 'string') return '';
+  let cleaned = name.replace(/\([^)]*\)/g, '').replace(/["'][^"']*["']/g, '').trim();
+  if (cleaned.length < 3) return '';
+  const lower = cleaned.toLowerCase();
+  if (lower === 'inválido' || lower === 'invalid' || lower === 'null' || lower === 'undefined') return '';
+  if (forbiddenProductionTerms.some(term => lower.includes(term))) return '';
+  if (!/\s/.test(cleaned) && /[a-zà-ú][A-ZÀ-Ú]/.test(cleaned)) return '';
+  if (/^(a|an|the|o|um|uma)\b/i.test(cleaned)) return '';
+  return cleaned;
+}
+
+function sanitizeDirector(director) {
+  if (!director) return [];
+  const dirArr = Array.isArray(director) ? director : [director];
+  const valid = [];
+  for (const d of dirArr) {
+    const cleaned = sanitizeNameString(d);
+    if (cleaned && !valid.includes(cleaned)) {
+      valid.push(cleaned);
+    }
+  }
+  return valid.slice(0, 1);
+}
+
 function sanitizeCast(cast) {
   if (!cast) return [];
   const castArr = Array.isArray(cast) ? cast : [cast];
-  const forbiddenStudioTerms = ['pictures', 'studios', 'films', 'channel', 'entertainment', 'official'];
-  return castArr.filter(c => {
-    if (!c || typeof c !== 'string') return false;
-    const trimmed = c.trim();
-    const lower = trimmed.toLowerCase();
-    if (lower === 'inválido' || lower === 'invalid' || lower === 'null' || lower === 'undefined') return false;
-    if (forbiddenStudioTerms.some(term => lower.includes(term))) return false;
-    if (!/\s/.test(trimmed) && /[a-zà-ú][A-ZÀ-Ú]/.test(trimmed)) return false;
-    if (/^(a|an|the|o|um|uma)\b/i.test(trimmed)) return false;
-    return true;
-  });
+  const valid = [];
+  for (const c of castArr) {
+    const cleaned = sanitizeNameString(c);
+    if (cleaned && !valid.includes(cleaned)) {
+      valid.push(cleaned);
+    }
+  }
+  return valid.slice(0, 2);
 }
 
-function buildAdvancedLetterboxdSearch(cleanTitle, year, director = [], cast = []) {
+function buildAdvancedLetterboxdSearch(cleanTitle, year, director = [], cast = [], includeFilters = false) {
   const cleanT = sanitizeSearchTerm(cleanTitle);
-  const parts = [cleanT];
-  const appliedFilters = {};
-
-  if (year) {
-    parts.push(`year:${year}`);
-    appliedFilters.year = year;
-  }
-
-  if (director && Array.isArray(director) && director.length > 0 && director[0]) {
-    const dirSlug = createSlug(director[0]);
-    if (dirSlug) {
-      parts.push(`director:${dirSlug}`);
-      appliedFilters.director = dirSlug;
-    }
-  }
-
-  const validCast = sanitizeCast(cast);
-  if (validCast.length > 0 && validCast[0]) {
-    const castSlug = createSlug(validCast[0]);
-    if (castSlug) {
-      parts.push(`cast:${castSlug}`);
-      appliedFilters.cast = castSlug;
-    }
-  }
-
-  const combinedQuery = parts.filter(Boolean).join(' ');
-  const sanitizedQuery = sanitizeSearchTerm(combinedQuery);
-  const encodedQuery = encodeURIComponent(sanitizedQuery);
+  const encodedQuery = encodeURIComponent(cleanT);
   const url = `https://letterboxd.com/search/films/${encodedQuery}/`;
 
-  const reason = `Chosen URL: ${url} - Reason: Fallback triggered with advanced filters (year: ${year || 'none'}, director: ${appliedFilters.director || 'none'}, cast: ${appliedFilters.cast || 'none'}).`;
+  const reason = `Chosen URL: ${url} - Reason: Simple title search for "${cleanT}".`;
   console.log('[Lettertube]', reason);
-  console.log('[Lettertube] Final Letterboxd advanced search fallback URL:', url);
-  console.log('[Lettertube] Applied filters:', appliedFilters);
-  console.log('[Lettertube] Clean title / query:', sanitizedQuery);
 
   return {
     url,
     title: cleanT || cleanTitle,
     score: 0,
-    appliedFilters,
+    appliedFilters: {},
     reason
   };
 }
@@ -894,32 +901,59 @@ async function performMovieSearch(params) {
   }
 
   if (finalResult && finalResult.url && finalResult.url.includes('/search/films/') && !retryOriginalTitle) {
-    console.log('[Lettertube] Search resolved to listing URL. Attempting original title search on Wikidata (retry 1/1).');
     const titleToSearch = fullCleanTitle || (candidates.length > 0 ? candidates[0] : rawTitle);
-    const originalTitle = await searchOriginalTitleOnWikidata(titleToSearch);
-
-    if (originalTitle && normalize(originalTitle) !== normalize(titleToSearch)) {
-      console.log('[Lettertube] Found different original title from Wikidata:', originalTitle, '(current was:', titleToSearch, '). Retrying Lettertube resolution once with original title.');
-      
-      const newCandidates = [originalTitle, ...candidates.filter(c => normalize(c) !== normalize(originalTitle))];
-      
-      const retryResult = await performMovieSearch({
-        candidates: newCandidates,
-        fullCleanTitle: originalTitle,
-        year,
-        description,
-        director,
-        cast: validCast,
-        uploadDate,
-        rawTitle,
-        retryOriginalTitle: true
-      });
-
-      if (retryResult && retryResult.url) {
-        finalResult = retryResult;
-      }
+    console.log('[Lettertube] Search resolved to listing URL. Verifying Letterboxd search/autocomplete first with original title:', titleToSearch);
+    
+    const searchPageResult = await resolveLetterboxdSearchPage(
+      finalResult.url, 
+      titleToSearch, 
+      year, 
+      director
+    );
+    
+    if (searchPageResult && searchPageResult.url && !searchPageResult.url.includes('/search/films/')) {
+      console.log('[Lettertube] Letterboxd search page inspection successfully resolved direct film URL:', searchPageResult.url);
+      finalResult = searchPageResult;
     } else {
-      console.log('[Lettertube] No different original title found or same as current. Keeping original listing result.');
+      console.log('[Lettertube] Advanced search returned no results. Performing immediate fallback to simple title search.');
+      const simpleSearchObj = buildAdvancedLetterboxdSearch(titleToSearch, null, [], [], false);
+      const simpleSearchPageResult = await resolveLetterboxdSearchPage(
+        simpleSearchObj.url,
+        titleToSearch,
+        null,
+        []
+      );
+      if (simpleSearchPageResult && simpleSearchPageResult.url && !simpleSearchPageResult.url.includes('/search/films/')) {
+        console.log('[Lettertube] Simple title search successfully resolved direct film URL:', simpleSearchPageResult.url);
+        finalResult = simpleSearchPageResult;
+      } else {
+        console.log('[Lettertube] Simple title search did not return direct match. Attempting original title search on Wikidata (retry 1/1).');
+        const originalTitle = await searchOriginalTitleOnWikidata(titleToSearch);
+
+        if (originalTitle && normalize(originalTitle) !== normalize(titleToSearch)) {
+          console.log('[Lettertube] Found different original title from Wikidata:', originalTitle, '(current was:', titleToSearch, '). Retrying Lettertube resolution once with original title.');
+          
+          const newCandidates = [originalTitle, ...candidates.filter(c => normalize(c) !== normalize(originalTitle))];
+          
+          const retryResult = await performMovieSearch({
+            candidates: newCandidates,
+            fullCleanTitle: originalTitle,
+            year,
+            description,
+            director,
+            cast: validCast,
+            uploadDate,
+            rawTitle,
+            retryOriginalTitle: true
+          });
+
+          if (retryResult && retryResult.url) {
+            finalResult = retryResult;
+          }
+        } else {
+          console.log('[Lettertube] No different original title found or same as current. Keeping original listing result.');
+        }
+      }
     }
   }
 

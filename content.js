@@ -59,12 +59,16 @@
     'trailer', 'teaser', 'tráiler', 'bande-annonce', 'avance', 
     'preview', 'spot', 'clip oficial', 'official clip', 'featurette',
     'sneak peek', 'exclusive', 'first look', 'spot tv', 'tv spot',
-    'teaser trailer', 'official trailer', 'final trailer', 'redux'
+    'teaser trailer', 'official trailer', 'final trailer', 'redux',
+    'cena', 'scene', 'making of', 'behind the scenes', 'bts', 'exclusivo'
   ];
 
   function isTrailer(title, description) {
+    const lowerTitle = (title || '').toLowerCase();
     const textToCheck = (title + ' ' + (description || '')).toLowerCase();
-    const isTr = TRAILER_KEYWORDS.some(keyword => textToCheck.includes(keyword));
+    const hasKeyword = TRAILER_KEYWORDS.some(keyword => textToCheck.includes(keyword));
+    const hasStructuredPreview = /(?:\||-|[:–—])\s*(?:official\s+clip|clip\s+oficial|first\s+look|sneak\s+peek|featurette|exclusive\s+clip|scene|cena)\b/i.test(lowerTitle);
+    const isTr = hasKeyword || hasStructuredPreview;
     console.log('[Lettertube] isTrailer result:', { isTrailer: isTr, title, descriptionPreview: (description || '').substring(0, 50) });
     return isTr;
   }
@@ -307,9 +311,27 @@
       'ingressos', 'streaming', 'playlist', 'channel', 'canal', 'movie', 'film', 'filme'
     ];
 
+    const forbiddenProductionTerms = [
+      'produziram', 'produzido', 'produção', 'produzindo', 'producer', 'producers', 'production',
+      'roteiro', 'screenplay', 'written', 'escrito', 'writer', 'writers',
+      'elenco', 'cast', 'equipe', 'crew',
+      'diretor de fotografia', 'cinematography', 'director of photography', 'fotografia',
+      'compositor', 'music', 'composer', 'soundtrack', 'trilha sonora',
+      'figurinista', 'costume', 'costumes',
+      'editor', 'montagem', 'editing',
+      'stunt', 'dublagem', 'dubbed', 'dub', 'voz', 'voice',
+      'realização', 'realizado', 'dirigido', 'directed', 'diretor', 'director', 'direção',
+      'estrelando', 'starring', 'com', 'with', 'actors', 'actress', 'reparto', 'con', 'avec',
+      'trailer', 'official', 'oficial', 'filme', 'movie', 'film',
+      'pictures', 'studios', 'films', 'channel', 'entertainment'
+    ];
+
     function cleanName(raw) {
       if (!raw) return '';
-      return raw
+      let cleaned = raw.replace(/\([^)]*\)/g, '').replace(/["'][^"']*["']/g, '').trim();
+      const lower = cleaned.toLowerCase();
+      if (forbiddenProductionTerms.some(term => lower.includes(term))) return '';
+      return cleaned
         .replace(/\.\.\./g, ' ').replace(/…/g, ' ')
         .replace(/https?:\/\/\S+/g, '').replace(/#\w+/g, '').replace(/@\w+/g, '')
         .replace(/[\(\)\[\]\{\}\"\'\/\\\|\-–—]/g, ' ')
@@ -510,9 +532,9 @@
       }
     }
 
-    const castArr = Array.from(castMembers);
+    const castArr = Array.from(castMembers).slice(0, 2);
     for (const castName of castArr) directors.delete(castName);
-    const directorArr = Array.from(directors);
+    const directorArr = Array.from(directors).slice(0, 1);
 
     console.log('[Lettertube] Extracted year:', extractedYear, 'Director:', directorArr, 'Cast:', castArr);
     return { director: directorArr, cast: castArr, descriptionExcerpt, extractedYear };
