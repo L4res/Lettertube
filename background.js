@@ -62,15 +62,21 @@ function scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, videoY
   if (!titleMatched) return 0;
 
   if (videoYear && itemYear) {
-    if (itemYear === videoYear) {
+    const vYearInt = parseInt(videoYear);
+    const iYearInt = parseInt(itemYear);
+    const yearDiff = Math.abs(iYearInt - vYearInt);
+
+    if (yearDiff > 2) {
+      console.log('[Lettertube] Rigid year filter rejected candidate:', cleanTitle, 'itemYear:', itemYear, 'differs from videoYear:', videoYear, 'by more than 2 years (diff:', yearDiff, '). Score set to 0.');
+      return 0;
+    }
+
+    if (iYearInt === vYearInt) {
       score += 30;
       console.log('[Lettertube] Exact year match bonus (+30 points) for itemYear:', itemYear, 'videoYear:', videoYear);
-    } else if (Math.abs(parseInt(itemYear) - parseInt(videoYear)) <= 1) {
+    } else if (yearDiff <= 1) {
       score += 15;
       console.log('[Lettertube] Close year match bonus (+15 points) for itemYear:', itemYear, 'videoYear:', videoYear);
-    } else {
-      score -= 20;
-      console.log('[Lettertube] Year mismatch penalty (-20 points) for itemYear:', itemYear, 'videoYear:', videoYear);
     }
   } else if (uploadDate && itemReleaseDate) {
     const upDate = new Date(uploadDate);
@@ -85,17 +91,17 @@ function scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, videoY
       if (yearDiff > 5) {
         const targetWordsCount = cleanTitle.trim().split(/\s+/).length;
         if (targetWordsCount > 2) {
-          score -= 35;
-          console.log('[Lettertube] Penalty applied (-35 points) because uploadDate is recent but candidate releaseDate is old (', relYear, ') and cleanTitle has subtitle/differentiator:', cleanTitle);
+          score -= 25;
+          console.log('[Lettertube] Penalty applied (-25 points) because uploadDate is recent but candidate releaseDate is old (', relYear, ') and cleanTitle has subtitle/differentiator:', cleanTitle);
         } else {
           console.log('[Lettertube] No date bonus applied for old candidate on recent upload.');
         }
       } else {
-        const twoMonthsBefore = new Date(upDate);
-        twoMonthsBefore.setMonth(twoMonthsBefore.getMonth() - 2);
-        const thirtyMonthsAfter = new Date(upDate);
-        thirtyMonthsAfter.setMonth(thirtyMonthsAfter.getMonth() + 30);
-        if (relDate >= twoMonthsBefore && relDate <= thirtyMonthsAfter) {
+        const threeMonthsBefore = new Date(upDate);
+        threeMonthsBefore.setMonth(threeMonthsBefore.getMonth() - 3);
+        const thirtySixMonthsAfter = new Date(upDate);
+        thirtySixMonthsAfter.setMonth(thirtySixMonthsAfter.getMonth() + 36);
+        if (relDate >= threeMonthsBefore && relDate <= thirtySixMonthsAfter) {
           score += 35;
           console.log('[Lettertube] Date bonus applied (+35 points) for candidate release date:', itemReleaseDate, 'around uploadDate:', uploadDate);
         }
@@ -111,6 +117,7 @@ function scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, videoY
   console.log('[Lettertube] Scored candidate:', cleanTitle, 'Score:', score);
   return score;
 }
+
 
 function extractClaimValueWithRank(claimsProp) {
   if (!claimsProp || !Array.isArray(claimsProp)) return [];
@@ -150,6 +157,27 @@ function extractOriginalTitle(claimsProp) {
   return null;
 }
 
+// Check if entity is valid audiovisual work / film (P31 instance of film/movie/tv film/animated film) and NOT a person (Q5)
+function isValidFilmEntity(claims) {
+  if (!claims) return false;
+  const p31Values = extractClaimValueWithRank(claims['P31']);
+  
+  if (p31Values.includes('Q5')) {
+    console.log('[Lettertube] Rejecting entity: instance of human (Q5)');
+    return false;
+  }
+
+  const hasFilmIdentifier = claims['P6127'] || claims['P4947'] || claims['P345'];
+  if (hasFilmIdentifier) {
+    return true;
+  }
+
+  const filmQids = ['Q11424', 'Q24862', 'Q506240', 'Q157640', 'Q229390', 'Q24856', 'Q2916896', 'Q3253769'];
+  const isFilmInstance = p31Values.some(qid => filmQids.includes(qid));
+  return isFilmInstance;
+}
+
+
 
 async function searchWikidata(queryInfo) {
   const { cleanTitle, year, description, uploadDate } = queryInfo;
@@ -162,7 +190,7 @@ async function searchWikidata(queryInfo) {
 
   const uploadMonthKey = uploadDate ? uploadDate.substring(0, 7) : 'nodate';
   let hadError = false;
-  const cacheKey = 'cache_v6_wikidata_' + cleanTitle + '_' + (year || 'noyear') + '_' + uploadMonthKey;
+  const cacheKey = 'cache_v7_wikidata_' + cleanTitle + '_' + (year || 'noyear') + '_' + uploadMonthKey;
   try {
     const cached = await chrome.storage.session.get([cacheKey]);
     if (cached && cached[cacheKey]) {
@@ -177,23 +205,26 @@ async function searchWikidata(queryInfo) {
   let allEntityIds = [];
   let networkSuccess = false;
 
-  for (const lang of WIKIDATA_LANGS) {
-    try {
-      const searchUrl = 'https://www.wikidata.org/w/api.php?action=wbsearchentities&search=' + encodeURIComponent(cleanTitle) + '&language=' + lang + '&uselang=' + lang + '&type=item&limit=10&format=json&origin=*';
-      const res = await fetch(searchUrl);
-      if (!res.ok) {
-        hadError = true;
-        continue;
-      }
+  const searchPromises = WIKIDATA_LANGS.map(async (lang) => {
+    const searchUrl = 'https://www.wikidata.org/w/api.php?action=wbsearchentities&search=' + encodeURIComponent(cleanTitle) + '&language=' + lang + '&uselang=' + lang + '&type=item&limit=10&format=json&origin=*';
+    const res = await fetch(searchUrl);
+    if (!res.ok) {
+      throw new Error(`Wikidata search failed for lang ${lang}`);
+    }
+    const data = await res.json();
+    return (data && data.search && Array.isArray(data.search)) ? data.search.map(item => item.id) : [];
+  });
+
+  const searchResults = await Promise.allSettled(searchPromises);
+  for (const result of searchResults) {
+    if (result.status === 'fulfilled') {
       networkSuccess = true;
-      const data = await res.json();
-      if (data && data.search && Array.isArray(data.search)) {
-        for (const item of data.search) {
-          if (item.id && !allEntityIds.includes(item.id)) allEntityIds.push(item.id);
+      for (const id of result.value) {
+        if (id && !allEntityIds.includes(id)) {
+          allEntityIds.push(id);
         }
       }
-    } catch (err) {
-      console.error('[Lettertube] Error searching Wikidata in ' + lang, err);
+    } else {
       hadError = true;
     }
   }
@@ -225,6 +256,7 @@ async function searchWikidata(queryInfo) {
             const entity = data.entities[qid];
             if (!entity || entity.missing) continue;
             const claims = entity.claims || {};
+            if (!isValidFilmEntity(claims)) continue;
             if (!claims['P6127'] && !claims['P4947'] && !claims['P345']) continue;
 
             let itemYear = null;
@@ -273,8 +305,7 @@ async function searchWikidata(queryInfo) {
 
   candidates.sort((a, b) => b.score - a.score);
 
-  const top5 = candidates.slice(0, 5);
-  console.log('[Lettertube] All candidates tested and sorted for search "' + cleanTitle + '":', candidates.map(c => ({
+  console.log('[Lettertube] All candidates evaluated and sorted for search "' + cleanTitle + '":', candidates.map(c => ({
     id: c.id,
     title: c.title,
     year: c.year,
@@ -284,7 +315,9 @@ async function searchWikidata(queryInfo) {
   })));
 
   let result = null;
-  if (candidates.length > 0 && candidates[0].score >= 35) {
+  const MIN_RELIABLE_SCORE = 60;
+
+  if (candidates.length > 0 && candidates[0].score >= MIN_RELIABLE_SCORE) {
     const best = candidates[0];
 
     let suspicionTriggered = false;
@@ -355,10 +388,37 @@ async function searchWikidata(queryInfo) {
     }
   }
 
+  // Fallback check if no candidate met threshold (>=60)
   if (!result) {
-    console.log('[Lettertube] No candidate met criteria or score threshold (>=35). Reason: fallback / notFound.');
-    if (!networkSuccess || hadError) return { error: 'NETWORK_ERROR' };
-    result = { notFound: true };
+    console.log('[Lettertube] Checking fallback for candidates below score threshold (>= ' + MIN_RELIABLE_SCORE + '). Candidates scores and details:', candidates.map(c => ({
+      title: c.title,
+      score: Math.round(c.score * 100) / 100,
+      year: c.year,
+      releaseDate: c.releaseDate ? c.releaseDate.toISOString().substring(0, 10) : 'none',
+      sitelinks: c.sitelinks
+    })));
+
+    const validTitleMatchCandidate = candidates.find(c => c.score > 0);
+    const isShortOrGenericTitle = cleanTitle.trim().split(/\s+/).length <= 2;
+
+    if (validTitleMatchCandidate && (isShortOrGenericTitle || validTitleMatchCandidate.score >= 25)) {
+      console.log('[Lettertube] Fallback triggered: candidate has valid title match ("' + validTitleMatchCandidate.title + '", score: ' + validTitleMatchCandidate.score + ') below threshold due to year/date difference on short or generic title ("' + cleanTitle + '"). Falling back to Letterboxd search URL.');
+      console.log('[Lettertube] Term used in Letterboxd fallback:', cleanTitle);
+      result = {
+        url: 'https://letterboxd.com/search/films/' + encodeURIComponent(cleanTitle) + '/',
+        title: cleanTitle,
+        score: validTitleMatchCandidate.score
+      };
+    } else {
+      console.log('[Lettertube] No candidate met criteria or score threshold (>= ' + MIN_RELIABLE_SCORE + '). Reason: fallback / Letterboxd search URL fallback triggered for cleanTitle:', cleanTitle);
+      console.log('[Lettertube] Term used in Letterboxd fallback:', cleanTitle);
+      if (!networkSuccess || hadError) return { error: 'NETWORK_ERROR' };
+      result = {
+        url: 'https://letterboxd.com/search/films/' + encodeURIComponent(cleanTitle) + '/',
+        title: cleanTitle,
+        score: 0
+      };
+    }
   }
 
   if (!hadError && !(result && result.url && result.url.includes('/search/films/')) && !result.error) {
@@ -392,24 +452,39 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'searchMovie') {
-    console.log('[Lettertube] Background received message action "searchMovie" with candidates:', request.candidates);
+    const { candidates = [], fullCleanTitle = '', year = null, description = '', uploadDate = null, rawTitle = '' } = request;
+    console.log('[Lettertube] searchMovie received -> rawTitle:', rawTitle, 'mainTitle:', fullCleanTitle, 'year:', year, 'candidatos finais:', candidates);
     (async () => {
       try {
-        const candidates = request.candidates || (request.cleanTitle ? [request.cleanTitle] : []);
-        const year = request.year;
-        const description = request.description;
-        const uploadDate = request.uploadDate;
-
         let finalResult = null;
 
         for (const candidate of candidates) {
           console.log('[Lettertube] Background testing candidate:', candidate);
           const match = await searchSingleCandidate(candidate, year, description, uploadDate);
           if (match && match.url) {
-            console.log('[Lettertube] Background found strong result for candidate:', candidate, match);
+            console.log('[Lettertube] Background found result for candidate:', candidate, match);
             finalResult = match;
-            break;
+            if (match.score >= 70 || candidate === candidates[0]) {
+              const reason = `Chosen URL: ${match.url} - Reason: strong match achieved for candidate "${candidate}" passing score threshold and year/date criteria.`;
+              console.log('[Lettertube]', reason);
+              finalResult.reason = reason;
+              break;
+            }
           }
+        }
+
+        const fallbackTerm = fullCleanTitle || (candidates.length > 0 ? candidates[0] : '');
+        if (!finalResult && fallbackTerm) {
+          const reason = `Chosen URL: https://letterboxd.com/search/films/${encodeURIComponent(fallbackTerm)}/ - Reason: Fallback triggered because no candidate met reliable score/year criteria, using mainTitle ("${fallbackTerm}").`;
+          console.log('[Lettertube]', reason);
+          console.log('[Lettertube] Final candidates list:', candidates);
+          console.log('[Lettertube] Term used in Letterboxd fallback:', fallbackTerm);
+          finalResult = {
+            url: 'https://letterboxd.com/search/films/' + encodeURIComponent(fallbackTerm) + '/',
+            title: fallbackTerm,
+            score: 0,
+            reason: reason
+          };
         }
 
         sendResponse(finalResult || { notFound: true });

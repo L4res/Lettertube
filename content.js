@@ -30,7 +30,9 @@
 
   const TRAILER_KEYWORDS = [
     'trailer', 'teaser', 'tráiler', 'bande-annonce', 'avance', 
-    'preview', 'spot', 'clip oficial', 'official clip'
+    'preview', 'spot', 'clip oficial', 'official clip', 'featurette',
+    'sneak peek', 'exclusive', 'first look', 'spot tv', 'tv spot',
+    'teaser trailer', 'official trailer', 'final trailer', 'redux'
   ];
 
   function isTrailer(title, description) {
@@ -43,82 +45,90 @@
   function cleanVideoTitle(rawTitle) {
     if (!rawTitle) {
       console.log('[Lettertube] cleanVideoTitle received empty raw title');
-      let res = { candidates: [], year: null };
+      let res = { candidates: [], fullCleanTitle: '', year: null };
+      console.log('[Lettertube] Raw title: ""');
+      console.log('[Lettertube] Full clean title: ""');
       console.log('[Lettertube] Final candidates list:', res.candidates);
       return res;
     }
 
+    console.log('[Lettertube] Raw title:', rawTitle);
+
     let yearMatch = rawTitle.match(/[\(\[]\b(19\d\d|20\d\d)\b[\)\]]/) || rawTitle.match(/\b(19\d\d|20\d\d)\b/);
     let year = yearMatch ? yearMatch[1] : null;
 
-    const versionLanguageKeywords = [
-      'trailer', 'teaser', 'tráiler', 'bande-annonce', 'avance', 
-      'preview', 'spot', 'clip oficial', 'official clip', 'legendado', 'dublado', 'italiano', 'português', 'portugues',
-      'inglês', 'ingles', 'espanhol', 'english', 'subtitled', 'dubbed', 'version',
-      'versão', 'vf', 'vostfr'
+    let workingTitle = rawTitle;
+
+    const trailerBlockKeywords = [
+      'official trailer', 'trailer oficial', 'teaser trailer', 'final trailer',
+      'teaser', 'tráiler', 'bande-annonce', 'official clip', 'clip oficial',
+      'trailer', 'preview', 'spot', 'featurette', 'sneak peek', 'exclusive',
+      'first look', 'spot tv', 'tv spot', 'extended look', 'bts', 'behind the scenes'
     ];
 
-    const standaloneKwRegex = new RegExp(`\\b(?:${versionLanguageKeywords.map(k => k.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')).join('|')})\\b`, 'gi');
-    const groupRegex = new RegExp(`[\\(\\[][^\\(\\)]*?\\b(?:${versionLanguageKeywords.map(k => k.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')).join('|')})\\b[^\\(\\)]*?[\\)\\]]`, 'gi');
-
-    const junkPatterns = [
-      /\b(official|oficial)\s+(trailer|teaser|clip|video|mv)\b/gi,
-      /\b(oficial|official)\b/gi,
-      /\bh\.?d\.?\b/gi, /\b4k\b/gi, /\b8k\b/gi, /\buhd\b/gi,
-      /\bdual\s+audio\b/gi,
-      /\bcompleto\b/gi, /\bfull\s+movie\b/gi,
-      /[\(\[]\b(19\d\d|20\d\d)\b[\)\]]/g,
-      /\b(19\d\d|20\d\d)\b/g,
-      /\b(extended\s+cut|director'?s\s+cut|imax)\b/gi,
-      /[#\(\)\[\]]/g
-    ];
-
-    const candidatesSet = [];
-
-    // 1. Generate full clean candidate first (e.g. "Thomas Crown - A Arte Do Crime" without suffixes)
-    let fullCleanBase = rawTitle.replace(groupRegex, ' ');
-    fullCleanBase = fullCleanBase.replace(standaloneKwRegex, ' ');
-    for (const pattern of junkPatterns) {
-      fullCleanBase = fullCleanBase.replace(pattern, ' ');
-    }
-    let fullCleanCandidate = fullCleanBase.replace(/\s+/g, ' ').trim();
-    if (fullCleanCandidate) {
-      candidatesSet.push(fullCleanCandidate);
-    }
-
-    // 2. Also include split parts for flexibility
-    let titleToSplit = rawTitle.replace(groupRegex, ' ');
-    const rawParts = titleToSplit.split(/\s+[\/|–\-lI]\s+/);
-
-    for (const part of rawParts) {
-      if (!part || !part.trim()) continue;
-      let partClean = part;
-      partClean = partClean.replace(standaloneKwRegex, ' ');
-
-      for (const pattern of junkPatterns) {
-        partClean = partClean.replace(pattern, ' ');
+    let cutIndex = workingTitle.length;
+    const lowerWorking = workingTitle.toLowerCase();
+    for (const kw of trailerBlockKeywords) {
+      const idx = lowerWorking.indexOf(kw);
+      if (idx !== -1 && idx < cutIndex) {
+        cutIndex = idx;
       }
+    }
 
-      let candidateClean = partClean.replace(/\s+/g, ' ').trim();
-      if (candidateClean) {
-        if (!candidatesSet.some(c => c.toLowerCase() === candidateClean.toLowerCase())) {
-          candidatesSet.push(candidateClean);
+    const actorSeparatorRegex = /\s+[-–—\|]\s+[A-ZÀ-Ú][a-zà-úâêîôûãõçäëïöü'-]+\s+[A-ZÀ-Ú]/;
+    const actorMatchIdx = workingTitle.search(actorSeparatorRegex);
+    if (actorMatchIdx !== -1 && actorMatchIdx < cutIndex) {
+      cutIndex = actorMatchIdx;
+    }
+
+    if (cutIndex < workingTitle.length) {
+      workingTitle = workingTitle.substring(0, cutIndex);
+    }
+
+    if (year) {
+      workingTitle = workingTitle.replace(new RegExp(`[\\(\\[]?\\b${year}\\b[\\)\\]]?`, 'g'), ' ');
+    }
+
+    const techNoise = [
+      '4k', '8k', 'uhd', 'hdr', 'imax', 'legendado', 'dublado', 'subtitled',
+      'dubbed', 'version', 'versão', 'vf', 'vostfr', 'vost', 'vo', 'sub', 'dub',
+      'official', 'oficial', 'video', 'mv', 'hd', '1080p', '720p', '3d', 'bluray',
+      'web-dl', 'uncut', 'remastered', 'unrated', 'extended cut', 'director\'s cut'
+    ];
+    const sortedTech = [...techNoise].sort((a, b) => b.length - a.length);
+    const techRegex = new RegExp(`\\b(?:${sortedTech.map(k => k.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')).join('|')})\\b`, 'gi');
+
+    let cleaned = workingTitle.replace(techRegex, ' ');
+    cleaned = cleaned.replace(/[\(\[\{\][^\(\)\[\]\{\}]*[\)\]\}]/g, ' ');
+
+    cleaned = cleaned.replace(/\s+/g, ' ').trim();
+    cleaned = cleaned.replace(/^[\s\-\–—:\.,|]+|[\s\-\–—:\.,|]+$/g, '').trim();
+
+    let mainTitle = cleaned || rawTitle.trim();
+
+    const candidates = [];
+    if (mainTitle) {
+      candidates.push(mainTitle);
+      if (mainTitle.includes(':')) {
+        const parts = mainTitle.split(':');
+        const mainPart = parts[0].trim();
+        if (mainPart && mainPart.length > 1 && !candidates.includes(mainPart)) {
+          candidates.push(mainPart);
         }
       }
     }
 
-    if (candidatesSet.length === 0 && rawTitle.trim()) {
-      candidatesSet.push(rawTitle.trim());
+    const uniqueCandidates = [...new Set(candidates.filter(c => c && c.length > 1))];
+    if (uniqueCandidates.length === 0 && rawTitle.trim()) {
+      uniqueCandidates.push(rawTitle.trim());
     }
 
-    if (!year) {
-      const generalYearMatch = rawTitle.match(/\b(19[3-9]\d|20[0-3]\d)\b/);
-      if (generalYearMatch) year = generalYearMatch[1];
-    }
+    const fullCleanTitle = uniqueCandidates[0] || rawTitle.trim();
 
-    console.log('[Lettertube] Final candidates list:', candidatesSet);
-    console.log('[Lettertube] Cleaned title and year result:', { rawTitle, candidates: candidatesSet, year });
-    return { candidates: candidatesSet, year };
+    console.log('[Lettertube] Main title:', fullCleanTitle);
+    console.log('[Lettertube] Year:', year);
+    console.log('[Lettertube] Final candidates list:', uniqueCandidates);
+    return { candidates: uniqueCandidates, fullCleanTitle, year };
   }
 
   async function fetchOembedTitle(videoId) {
@@ -489,7 +499,7 @@
         return;
       }
 
-      const { candidates, year } = cleanVideoTitle(title);
+      const { candidates, fullCleanTitle, year } = cleanVideoTitle(title);
       if (!candidates || candidates.length === 0) {
         console.log('[Lettertube] Reason why button was not inserted: no valid candidates generated from title');
         currentMovieData = { videoId, title, url: null, status: "none" };
@@ -532,9 +542,11 @@
       const response = await sendMessageWithRetry({
         action: 'searchMovie',
         candidates,
+        fullCleanTitle,
         year,
         description,
-        uploadDate
+        uploadDate,
+        rawTitle: title
       });
 
       console.log('[Lettertube] Response received from background:', response);
