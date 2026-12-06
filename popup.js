@@ -1,4 +1,19 @@
 document.addEventListener('DOMContentLoaded', () => {
+  const toggleEl = document.getElementById('button-enabled-toggle');
+
+  if (toggleEl) {
+    chrome.storage.local.get({ buttonEnabled: true }, (data) => {
+      toggleEl.checked = data.buttonEnabled;
+      toggleEl.setAttribute('aria-checked', data.buttonEnabled);
+    });
+
+    toggleEl.addEventListener('change', () => {
+      const isEnabled = toggleEl.checked;
+      toggleEl.setAttribute('aria-checked', isEnabled);
+      chrome.storage.local.set({ buttonEnabled: isEnabled });
+    });
+  }
+
   let attempts = 0;
   const maxAttempts = 5;
 

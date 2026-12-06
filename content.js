@@ -7,6 +7,33 @@
   let activeObserver = null;
   let observerTimeout = null;
   let uploadDateCache = {};
+  let buttonEnabled = true;
+
+  chrome.storage.local.get({ buttonEnabled: true }, (data) => {
+    buttonEnabled = data.buttonEnabled !== false;
+  });
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && changes.buttonEnabled) {
+      buttonEnabled = changes.buttonEnabled.newValue !== false;
+      if (!buttonEnabled) {
+        removeExistingButton();
+      } else {
+        if (location.pathname.includes('/watch')) {
+          if (cachedMovieResponse && cachedMovieResponse.url) {
+            const urlParams = new URLSearchParams(location.search);
+            const videoId = urlParams.get('v');
+            if (cachedMovieResponse.videoId === videoId) {
+              injectLetterboxdButton(cachedMovieResponse.url, cachedMovieResponse.title, videoId);
+              return;
+            }
+          }
+          processCurrentVideo();
+        }
+      }
+    }
+  });
+
   console.log('[Lettertube] Content script injected into YouTube page:', location.href);
   
   let currentMovieData = { videoId: null, title: null, url: null, status: "none" };
@@ -274,10 +301,12 @@
     }, 2000);
 
     activeObserver = new MutationObserver(() => {
+      if (!buttonEnabled) return;
       const urlParams = new URLSearchParams(location.search);
       if (urlParams.get('v') !== targetVideoId) return;
 
       if (!btn.isConnected || !container.contains(btn)) {
+        if (!buttonEnabled) return;
         console.log('[Lettertube] Button removed from DOM by YouTube, re-inserting...');
         if (cachedMovieResponse && cachedMovieResponse.url) {
           const freshInfo = findInsertionContainerInfo(true);
@@ -315,6 +344,10 @@
   }
 
   function injectLetterboxdButton(url, movieTitle, targetVideoId, containerInfo) {
+    if (!buttonEnabled) {
+      removeExistingButton();
+      return;
+    }
     removeExistingButton();
     const info = containerInfo || findInsertionContainerInfo(true);
     const targetArea = info.container;
