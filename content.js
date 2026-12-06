@@ -69,6 +69,17 @@
     return isTr;
   }
 
+  function sanitizeSearchTerm(str) {
+    if (!str) return '';
+    return str
+      .replace(/[\/\\]/g, ' ')
+      .replace(/[\(\)\[\]\{\}]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[\s\-\–—:\.,\|\/\(\)\[\]\{\}]+|[\s\-\–—:\.,\|\/\(\)\[\]\{\}]+$/g, '')
+      .trim();
+  }
+
   function cleanVideoTitle(rawTitle) {
     if (!rawTitle) {
       console.log('[Lettertube] cleanVideoTitle received empty raw title');
@@ -128,29 +139,49 @@
     let cleaned = workingTitle.replace(techRegex, ' ');
     cleaned = cleaned.replace(/[\(\[\{\][^\(\)\[\]\{\}]*[\)\]\}]/g, ' ');
 
-    cleaned = cleaned.replace(/\s+/g, ' ').trim();
-    cleaned = cleaned.replace(/^[\s\-\–—:\.,|]+|[\s\-\–—:\.,|]+$/g, '').trim();
+    cleaned = sanitizeSearchTerm(cleaned);
 
-    let mainTitle = cleaned || rawTitle.trim();
+    let mainTitle = cleaned || sanitizeSearchTerm(rawTitle);
 
     const candidates = [];
-    if (mainTitle) {
+
+    // When title has slash separating alternative titles/languages (e.g. "La Vita è Bella / A vida é Bela"), split and clean each part
+    const slashParts = workingTitle.split(/[\/\\]/);
+    for (const part of slashParts) {
+      let partCleaned = part.replace(techRegex, ' ');
+      partCleaned = partCleaned.replace(/[\(\[\{\][^\(\)\[\]\{\}]*[\)\]\}]/g, ' ');
+      if (year) {
+        partCleaned = partCleaned.replace(new RegExp(`[\\(\\[]?\\b${year}\\b[\\)\\]]?`, 'g'), ' ');
+      }
+      partCleaned = sanitizeSearchTerm(partCleaned);
+      if (partCleaned && partCleaned.length > 1 && !candidates.includes(partCleaned)) {
+        candidates.push(partCleaned);
+      }
+    }
+
+    if (mainTitle && !candidates.includes(mainTitle)) {
       candidates.push(mainTitle);
-      if (mainTitle.includes(':')) {
-        const parts = mainTitle.split(':');
-        const mainPart = parts[0].trim();
-        if (mainPart && mainPart.length > 1 && !candidates.includes(mainPart)) {
-          candidates.push(mainPart);
-        }
+    }
+
+    if (mainTitle.includes(':')) {
+      const parts = mainTitle.split(':');
+      const mainPart = sanitizeSearchTerm(parts[0]);
+      if (mainPart && mainPart.length > 1 && !candidates.includes(mainPart)) {
+        candidates.push(mainPart);
       }
     }
 
     const uniqueCandidates = [...new Set(candidates.filter(c => c && c.length > 1))];
     if (uniqueCandidates.length === 0 && rawTitle.trim()) {
-      uniqueCandidates.push(rawTitle.trim());
+      const fallbackClean = sanitizeSearchTerm(rawTitle);
+      if (fallbackClean) {
+        uniqueCandidates.push(fallbackClean);
+      } else {
+        uniqueCandidates.push(rawTitle.trim());
+      }
     }
 
-    const fullCleanTitle = uniqueCandidates[0] || rawTitle.trim();
+    const fullCleanTitle = uniqueCandidates[0] || sanitizeSearchTerm(rawTitle) || rawTitle.trim();
 
     console.log('[Lettertube] Main title:', fullCleanTitle);
     console.log('[Lettertube] Year:', year);
@@ -592,6 +623,10 @@
       }
 
       if (response && response.url) {
+        if (cachedMovieResponse && cachedMovieResponse.videoId === videoId && cachedMovieResponse.url && !cachedMovieResponse.url.includes('/search/films/') && response.url.includes('/search/films/')) {
+          console.log('[Lettertube] Preserving existing valid direct film URL over new search URL result.');
+          return;
+        }
         cachedMovieResponse = { videoId, url: response.url, title: response.title };
         const preInsertParams = new URLSearchParams(location.search);
         if (preInsertParams.get('v') !== videoId) {

@@ -3,14 +3,20 @@
 
 console.log('[Lettertube] Background service worker / script initialized.');
 
-function normalize(str) {
+function sanitizeSearchTerm(str) {
   if (!str) return '';
   return str
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/[\/\\]/g, ' ')
+    .replace(/[\(\)\[\]\{\}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[\s\-\–—:\.,\|\/\(\)\[\]\{\}]+|[\s\-\–—:\.,\|\/\(\)\[\]\{\}]+$/g, '')
     .trim();
+}
+
+function normalize(str) {
+  if (!str) return '';
+  return sanitizeSearchTerm(str).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, '').trim();
 }
 
 function scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, videoYear, videoDescription, sitelinksCount, itemReleaseDate, uploadDate) {
@@ -180,7 +186,8 @@ function isValidFilmEntity(claims) {
 
 
 async function searchWikidata(queryInfo) {
-  const { cleanTitle, year, description, uploadDate } = queryInfo;
+  const { cleanTitle: rawCleanTitle, year, description, uploadDate } = queryInfo;
+  const cleanTitle = sanitizeSearchTerm(rawCleanTitle);
   if (!cleanTitle) {
     console.log('[Lettertube] searchWikidata aborted: missing cleanTitle');
     return null;
@@ -473,7 +480,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           }
         }
 
-        const fallbackTerm = fullCleanTitle || (candidates.length > 0 ? candidates[0] : '');
+        const fallbackTerm = sanitizeSearchTerm(fullCleanTitle || (candidates.length > 0 ? candidates[0] : ''));
         if (!finalResult && fallbackTerm) {
           const reason = `Chosen URL: https://letterboxd.com/search/films/${encodeURIComponent(fallbackTerm)}/ - Reason: Fallback triggered because no candidate met reliable score/year criteria, using mainTitle ("${fallbackTerm}").`;
           console.log('[Lettertube]', reason);
