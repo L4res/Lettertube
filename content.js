@@ -6,7 +6,7 @@
   let cachedMovieResponse = null;
   let activeObserver = null;
   let observerTimeout = null;
-  let uploadDateCache = {};
+  let videoMetadataCache = {};
   let buttonEnabled = true;
 
   chrome.storage.local.get({ buttonEnabled: true }, (data) => {
@@ -204,6 +204,203 @@
     return null;
   }
 
+  function createSlug(str) {
+    if (!str) return '';
+    return str
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .replace(/--+/g, '-');
+  }
+
+  async function getDOMYouTubeDescription() {
+    let description = '';
+    const startTime = Date.now();
+    const maxPollMs = 1500;
+    const pollInterval = 150;
+    let lastText = '';
+    let stableCount = 0;
+
+    while (Date.now() - startTime < maxPollMs) {
+      const descEl = document.querySelector('#description-inline-expander, #description yt-formatted-string, #description, meta[name="description"]');
+      if (descEl) {
+        description = descEl.innerText || descEl.textContent || '';
+      }
+      if ((!description || description.length < 20) && document.querySelector('meta[name="description"]')) {
+        description = document.querySelector('meta[name="description"]').getAttribute('content') || '';
+      }
+
+      description = description.trim();
+
+      if (description === lastText && description.length > 0) {
+        stableCount++;
+        if (stableCount >= 2 || description.length > 100) {
+          break;
+        }
+      } else {
+        lastText = description;
+        stableCount = 0;
+      }
+
+      const endsWithEllipsis = description.endsWith('...') || description.endsWith('…');
+      if (description.length > 100 && !endsWithEllipsis) {
+        break;
+      }
+
+      await new Promise(res => setTimeout(res, pollInterval));
+    }
+
+    if (!description || description.length < 20) {
+      const metaDesc = document.querySelector('meta[name="description"]');
+      if (metaDesc) {
+        description = metaDesc.getAttribute('content') || '';
+      }
+    }
+    return description.trim();
+  }
+
+  function extractDirectorAndCast(description) {
+    if (!description) return { director: [], cast: [], descriptionExcerpt: '', extractedYear: null };
+
+    const descriptionExcerpt = description.substring(0, 300);
+    const directors = new Set();
+    const castMembers = new Set();
+    let extractedYear = null;
+
+    let normalizedDesc = description;
+    const labelKeywords = [
+      'release date', 'in theaters', 'coming soon', 'data de lançamento', 'estreia', 'release',
+      'directed by', 'director', 'direção', 'dirigido por', 'realização', 'realizado por', 'diretto da', 'regia di', 'réalisé par', 'dir\\.',
+      'starring', 'with', 'cast', 'featuring', 'estrelando', 'com', 'elenco', 'reparto', 'con', 'avec', 'actors'
+    ];
+    for (const kw of labelKeywords) {
+      const regex = new RegExp(`(^|\\s+)(${kw}\\s*[:-])`, 'gi');
+      normalizedDesc = normalizedDesc.replace(regex, '\n$2');
+    }
+
+    const lines = normalizedDesc.split(/[\r\n]+/);
+
+    const dateKeywords = ['release date', 'data de lançamento', 'estreia', 'in theaters', 'coming soon', 'release'];
+    const directorKeywords = [
+      'directed by', 'director:', 'dirigido por', 'direção de', 'diretor:', 
+      'realização:', 'realizado por', 'diretto da', 'regia di', 'réalisé par', 'dir.'
+    ];
+
+    const castKeywords = [
+      'starring', 'with:', 'cast:', 'featuring', 'estrelando', 'com:', 
+      'elenco:', 'reparto:', 'con:', 'avec:', 'actors:'
+    ];
+
+    function cleanName(raw) {
+      if (!raw) return '';
+      return raw
+        .replace(/\.\.\./g, ' ')
+        .replace(/…/g, ' ')
+        .replace(/https?:\/\/\S+/g, '')
+        .replace(/#\w+/g, '')
+        .replace(/@\w+/g, '')
+        .replace(/[\(\)\[\]\{\}\"\'\/\\\|\-–—]/g, ' ')
+        .replace(/\b(trailer|official|oficial|movie|film|filme|hd|4k|sub|dub|legendado|dublado)\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/[\.,;:!]+$/, '');
+    }
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].toLowerCase();
+
+      for (const dkw of dateKeywords) {
+        if (line.includes(dkw)) {
+          const yearMatch = lines[i].match(/\b(19\d\d|20\d\d)\b/);
+          if (yearMatch && !extractedYear) {
+            extractedYear = yearMatch[1];
+          }
+        }
+      }
+
+      for (const kw of directorKeywords) {
+        if (line.includes(kw)) {
+          let idx = line.indexOf(kw) + kw.length;
+          let segment = lines[i].substring(idx);
+          if ((!segment || segment.trim().length < 2) && i + 1 < lines.length) {
+            segment = lines[i + 1];
+          }
+          if (segment) {
+            const names = segment.split(/[,;&]|\band\b|\be\b/i);
+            for (const n of names) {
+              const cleaned = cleanName(n);
+              const hasEllipsis = n.includes('...') || n.includes('…') || cleaned.includes('...') || cleaned.includes('…');
+              const words = cleaned.split(/\s+/).filter(Boolean);
+              const looksTruncated = hasEllipsis || words.some(w => w.length === 1 && !/^[A-ZÀ-Ú]$/.test(w));
+
+              if (
+                cleaned && 
+                !hasEllipsis && 
+                !looksTruncated &&
+                cleaned.length >= 3 && 
+                !/\b(and|e|the|da|de|do)\b/i.test(cleaned) &&
+                words.length >= 1 && 
+                words.length <= 4
+              ) {
+                if (/^[A-ZÀ-Ú]/.test(cleaned)) {
+                  directors.add(cleaned);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      for (const kw of castKeywords) {
+        if (line.includes(kw)) {
+          let idx = line.indexOf(kw) + kw.length;
+          let segment = lines[i].substring(idx);
+          if ((!segment || segment.trim().length < 2) && i + 1 < lines.length) {
+            segment = lines[i + 1];
+          }
+          if (segment) {
+            const names = segment.split(/[,;&]|\band\b|\be\b/i);
+            for (const n of names) {
+              const cleaned = cleanName(n);
+              const hasEllipsis = n.includes('...') || n.includes('…') || cleaned.includes('...') || cleaned.includes('…');
+              const words = cleaned.split(/\s+/).filter(Boolean);
+              const looksTruncated = hasEllipsis || words.some(w => w.length === 1 && !/^[A-ZÀ-Ú]$/.test(w));
+
+              if (
+                cleaned && 
+                !hasEllipsis && 
+                !looksTruncated &&
+                cleaned.length >= 3 && 
+                !/\b(and|e|the|da|de|do)\b/i.test(cleaned) &&
+                words.length >= 1 && 
+                words.length <= 4
+              ) {
+                if (/^[A-ZÀ-Ú]/.test(cleaned)) {
+                  castMembers.add(cleaned);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const directorArr = Array.from(directors);
+    const castArr = Array.from(castMembers);
+
+    console.log('[Lettertube] Extracted year from description:', extractedYear);
+    console.log('[Lettertube] Extracted from description - Director (full array):', directorArr, 'Cast (full array):', castArr);
+
+    return {
+      director: directorArr,
+      cast: castArr,
+      descriptionExcerpt,
+      extractedYear
+    };
+  }
+
   async function getVideoTitleAndMetadata(videoId) {
     let title = await fetchOembedTitle(videoId);
     let source = 'oembed';
@@ -238,6 +435,10 @@
   function removeExistingButton() {
     const existing = document.getElementById('lettertube-btn');
     if (existing) existing.remove();
+    const descContainer = document.querySelector('#description');
+    if (descContainer) {
+      descContainer.classList.remove('lettertube-expanded');
+    }
     if (activeObserver) {
       activeObserver.disconnect();
       activeObserver = null;
@@ -563,7 +764,7 @@
         return;
       }
 
-      const { candidates, fullCleanTitle, year } = cleanVideoTitle(title);
+      const { candidates, fullCleanTitle, year: titleYear } = cleanVideoTitle(title);
       if (!candidates || candidates.length === 0) {
         console.log('[Lettertube] Reason why button was not inserted: no valid candidates generated from title');
         currentMovieData = { videoId, title, url: null, status: "none" };
@@ -571,10 +772,13 @@
       }
 
       let uploadDate = null;
+      let shortDescription = null;
       let origin = "null";
-      if (uploadDateCache[videoId] !== undefined) {
-        uploadDate = uploadDateCache[videoId];
-        origin = uploadDate ? "fetch" : "null";
+
+      if (videoMetadataCache[videoId] !== undefined) {
+        uploadDate = videoMetadataCache[videoId].uploadDate;
+        shortDescription = videoMetadataCache[videoId].shortDescription;
+        origin = (uploadDate || shortDescription) ? "fetch" : "null";
       } else {
         try {
           const controller = new AbortController();
@@ -583,32 +787,70 @@
           clearTimeout(timeoutId);
           if (res.ok) {
             const html = await res.text();
+            
             const match1 = html.match(/"uploadDate":"([^"]+)"/);
             if (match1 && match1[1]) {
               uploadDate = match1[1];
-              origin = "fetch";
             } else {
               const match2 = html.match(/itemprop="uploadDate" content="([^"]+)"/);
               if (match2 && match2[1]) {
                 uploadDate = match2[1];
-                origin = "fetch";
               }
+            }
+
+            const matchShortDesc = html.match(/"shortDescription"\s*:\s*"((?:\\.|[^"\\])*)"/);
+            if (matchShortDesc && matchShortDesc[1]) {
+              try {
+                shortDescription = JSON.parse(`"${matchShortDesc[1]}"`);
+                console.log('[Lettertube] shortDescription extracted from video HTML successfully.');
+              } catch (e) {
+                shortDescription = matchShortDesc[1]
+                  .replace(/\\n/g, '\n')
+                  .replace(/\\"/g, '"')
+                  .replace(/\\\\/g, '\\')
+                  .replace(/\\r/g, '\r')
+                  .replace(/\\t/g, '\t');
+                console.log('[Lettertube] shortDescription extracted from video HTML with manual unescape fallback.');
+              }
+            }
+
+            if (uploadDate || shortDescription) {
+              origin = "fetch";
             }
           }
         } catch (err) {
           uploadDate = null;
+          shortDescription = null;
           origin = "null";
         }
-        uploadDateCache[videoId] = uploadDate;
+        videoMetadataCache[videoId] = { uploadDate, shortDescription };
       }
       console.log('[Lettertube] uploadDate:', uploadDate, 'origin:', origin);
+
+      let fullDesc = shortDescription;
+      if (!fullDesc || fullDesc.length < 10) {
+        console.log('[Lettertube] shortDescription not found in HTML or too short, falling back to DOM description reading.');
+        fullDesc = await getDOMYouTubeDescription();
+      } else {
+        console.log('[Lettertube] Using shortDescription obtained from video HTML.');
+      }
+
+      const extractedMetadata = extractDirectorAndCast(fullDesc);
+      const finalYear = titleYear || extractedMetadata.extractedYear || null;
+
+      console.log('[Lettertube] Description extracted year:', extractedMetadata.extractedYear, 'Final year used:', finalYear);
+      console.log('[Lettertube] Director (full array):', extractedMetadata.director);
+      console.log('[Lettertube] Cast (full array):', extractedMetadata.cast);
 
       const response = await sendMessageWithRetry({
         action: 'searchMovie',
         candidates,
         fullCleanTitle,
-        year,
-        description,
+        year: finalYear,
+        description: fullDesc,
+        director: extractedMetadata.director,
+        cast: extractedMetadata.cast,
+        descriptionExcerpt: extractedMetadata.descriptionExcerpt,
         uploadDate,
         rawTitle: title
       });

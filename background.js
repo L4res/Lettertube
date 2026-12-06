@@ -14,12 +14,69 @@ function sanitizeSearchTerm(str) {
     .trim();
 }
 
+function createSlug(str) {
+  if (!str) return '';
+  return str
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/--+/g, '-');
+}
+
+function buildAdvancedLetterboxdSearch(cleanTitle, year, director = [], cast = []) {
+  const cleanT = sanitizeSearchTerm(cleanTitle);
+  const parts = [cleanT];
+  const appliedFilters = {};
+
+  if (year) {
+    parts.push(`year:${year}`);
+    appliedFilters.year = year;
+  }
+
+  if (director && Array.isArray(director) && director.length > 0 && director[0]) {
+    const dirSlug = createSlug(director[0]);
+    if (dirSlug) {
+      parts.push(`director:${dirSlug}`);
+      appliedFilters.director = dirSlug;
+    }
+  }
+
+  if (cast && Array.isArray(cast) && cast.length > 0 && cast[0]) {
+    const castSlug = createSlug(cast[0]);
+    if (castSlug) {
+      parts.push(`cast:${castSlug}`);
+      appliedFilters.cast = castSlug;
+    }
+  }
+
+  const combinedQuery = parts.filter(Boolean).join(' ');
+  const sanitizedQuery = sanitizeSearchTerm(combinedQuery);
+  const encodedQuery = encodeURIComponent(sanitizedQuery);
+  const url = `https://letterboxd.com/search/films/${encodedQuery}/`;
+
+  const reason = `Chosen URL: ${url} - Reason: Fallback triggered with advanced filters (year: ${year || 'none'}, director: ${appliedFilters.director || 'none'}, cast: ${appliedFilters.cast || 'none'}).`;
+  console.log('[Lettertube]', reason);
+  console.log('[Lettertube] Final Letterboxd advanced search fallback URL:', url);
+  console.log('[Lettertube] Applied filters:', appliedFilters);
+  console.log('[Lettertube] Clean title / query:', sanitizedQuery);
+
+  return {
+    url,
+    title: cleanT || cleanTitle,
+    score: 0,
+    appliedFilters,
+    reason
+  };
+}
+
 function normalize(str) {
   if (!str) return '';
   return sanitizeSearchTerm(str).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, '').trim();
 }
 
-function scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, videoYear, videoDescription, sitelinksCount, itemReleaseDate, uploadDate) {
+function scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, videoYear, videoDescription, sitelinksCount, itemReleaseDate, uploadDate, videoDirectors = [], videoCast = [], itemDirectors = [], itemCast = []) {
   let score = 0;
   const targetTitle = normalize(cleanTitle);
 
@@ -66,6 +123,52 @@ function scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, videoY
   }
 
   if (!titleMatched) return 0;
+
+  // Director refinement signal / conflict penalty
+  if (videoDirectors && videoDirectors.length > 0 && itemDirectors && itemDirectors.length > 0) {
+    let directorMatched = false;
+    for (const vd of videoDirectors) {
+      const normVd = normalize(vd);
+      for (const idir of itemDirectors) {
+        const normIdir = normalize(idir);
+        if (normIdir.includes(normVd) || normVd.includes(normIdir)) {
+          directorMatched = true;
+          break;
+        }
+      }
+      if (directorMatched) break;
+    }
+    if (directorMatched) {
+      score += 40;
+      console.log('[Lettertube] Director refinement bonus (+40 points) - video director matches item director(s):', itemDirectors);
+    } else {
+      score -= 20;
+      console.log('[Lettertube] Director conflict penalty (-20 points) applied - video directors:', videoDirectors, 'do not match item directors:', itemDirectors);
+    }
+  }
+
+  // Cast refinement signal / conflict penalty
+  if (videoCast && videoCast.length > 0 && itemCast && itemCast.length > 0) {
+    let castMatches = 0;
+    for (const vc of videoCast) {
+      const normVc = normalize(vc);
+      for (const icast of itemCast) {
+        const normIcast = normalize(icast);
+        if (normIcast.includes(normVc) || normVc.includes(normIcast)) {
+          castMatches++;
+          break;
+        }
+      }
+    }
+    if (castMatches > 0) {
+      const castBonus = Math.min(castMatches * 15, 30);
+      score += castBonus;
+      console.log('[Lettertube] Cast refinement bonus (+', castBonus, ' points, matches:', castMatches, ') - video cast matches item cast:', itemCast);
+    } else {
+      score -= 15;
+      console.log('[Lettertube] Cast conflict penalty (-15 points) applied - video cast:', videoCast, 'does not match item cast:', itemCast);
+    }
+  }
 
   if (videoYear && itemYear) {
     const vYearInt = parseInt(videoYear);
@@ -185,18 +288,196 @@ function isValidFilmEntity(claims) {
 
 
 
+async function fetchAndParseEntities(entityIds, cleanTitle) {
+  let rawCands = [];
+  for (let i = 0; i < entityIds.length; i += 50) {
+    const batchIds = entityIds.slice(i, i + 50);
+    try {
+      const getUrl = 'https://www.wikidata.org/w/api.php?action=wbgetentities&ids=' + batchIds.join('|') + '&props=claims|labels|sitelinks&format=json&origin=*';
+      const res = await fetch(getUrl);
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data && data.entities) {
+        for (const qid of Object.keys(data.entities)) {
+          try {
+            const entity = data.entities[qid];
+            if (!entity || entity.missing) continue;
+            const claims = entity.claims || {};
+            if (!isValidFilmEntity(claims)) continue;
+            if (!claims['P6127'] && !claims['P4947'] && !claims['P345']) continue;
+
+            let itemYear = null;
+            let itemReleaseDate = null;
+            const p577Val = extractClaimValueWithRank(claims['P577'])[0];
+            if (p577Val) {
+              const timeStr = typeof p577Val === 'string' ? p577Val : p577Val.time;
+              if (timeStr) {
+                const ym = timeStr.match(/\b(19\d\d|20\d\d)\b/);
+                if (ym) itemYear = ym[1];
+                const parsedDate = new Date(timeStr);
+                if (!isNaN(parsedDate.getTime())) {
+                  itemReleaseDate = parsedDate;
+                }
+              }
+            }
+
+            const originalTitles = extractClaimValuesWithRank(claims['P1476']);
+            const sitelinksCount = entity.sitelinks ? Object.keys(entity.sitelinks).length : 0;
+            const labels = entity.labels || {};
+            const originalTitlePropVal = extractOriginalTitle(claims['P1476']);
+            const displayTitle = originalTitlePropVal || labels['en']?.value || labels['pt']?.value || Object.values(labels)[0]?.value || cleanTitle;
+
+            rawCands.push({
+              id: qid,
+              title: displayTitle,
+              year: itemYear,
+              releaseDate: itemReleaseDate,
+              sitelinks: sitelinksCount,
+              entity: entity,
+              claims: claims,
+              labels: labels,
+              originalTitles: originalTitles
+            });
+          } catch (entityErr) {}
+        }
+      }
+    } catch (err) {}
+  }
+  return rawCands;
+}
+
+async function evaluateCandidates(rawCands, cleanTitle, year, description, uploadDate, director, cast) {
+  const personQids = new Set();
+  for (const rc of rawCands) {
+    const p57Values = extractClaimValueWithRank(rc.claims['P57']);
+    for (const p of p57Values) {
+      const pqid = (typeof p === 'string' && p.startsWith('Q')) ? p : (p && p.id);
+      if (pqid) personQids.add(pqid);
+    }
+    const p161Values = extractClaimValueWithRank(rc.claims['P161']);
+    for (const p of p161Values) {
+      const pqid = (typeof p === 'string' && p.startsWith('Q')) ? p : (p && p.id);
+      if (pqid) personQids.add(pqid);
+    }
+  }
+
+  let personLabelsMap = {};
+  if (personQids.size > 0) {
+    const personQidsArr = Array.from(personQids);
+    for (let pIdx = 0; pIdx < personQidsArr.length; pIdx += 50) {
+      const batchPersonQids = personQidsArr.slice(pIdx, pIdx + 50);
+      try {
+        const personRes = await fetch('https://www.wikidata.org/w/api.php?action=wbgetentities&ids=' + batchPersonQids.join('|') + '&props=labels&format=json&origin=*');
+        if (personRes.ok) {
+          const personData = await personRes.json();
+          if (personData && personData.entities) {
+            for (const pqid of Object.keys(personData.entities)) {
+              const pEntity = personData.entities[pqid];
+              if (pEntity && pEntity.labels) {
+                const pLabel = pEntity.labels['en']?.value || pEntity.labels['pt']?.value || Object.values(pEntity.labels)[0]?.value || '';
+                if (pLabel) {
+                  personLabelsMap[pqid] = pLabel;
+                }
+              }
+            }
+          }
+        }
+      } catch (e) {}
+    }
+  }
+
+  let scoredCands = [];
+  for (const rc of rawCands) {
+    const itemDirectors = extractClaimValueWithRank(rc.claims['P57']).map(p => {
+      const qid = (typeof p === 'string' && p.startsWith('Q')) ? p : (p && p.id);
+      return qid ? (personLabelsMap[qid] || '') : (typeof p === 'string' ? p : '');
+    }).filter(Boolean);
+
+    const itemCast = extractClaimValueWithRank(rc.claims['P161']).map(p => {
+      const qid = (typeof p === 'string' && p.startsWith('Q')) ? p : (p && p.id);
+      return qid ? (personLabelsMap[qid] || '') : (typeof p === 'string' ? p : '');
+    }).filter(Boolean);
+
+    const score = scoreWikidataMatch(
+      rc.labels, 
+      rc.originalTitles, 
+      rc.year, 
+      cleanTitle, 
+      year, 
+      description, 
+      rc.sitelinks, 
+      rc.releaseDate, 
+      uploadDate, 
+      director || [], 
+      cast || [], 
+      itemDirectors, 
+      itemCast
+    );
+
+    scoredCands.push({
+      id: rc.id,
+      title: rc.title,
+      year: rc.year,
+      releaseDate: rc.releaseDate,
+      score: score,
+      sitelinks: rc.sitelinks,
+      entity: rc.entity
+    });
+  }
+  scoredCands.sort((a, b) => b.score - a.score);
+  return scoredCands;
+}
+
+async function runDirectorCastComplementarySearch(cleanTitle, director, cast, allEntityIds, WIKIDATA_LANGS) {
+  console.log('[Lettertube] [Complementary Search] Using extracted director/cast in Wikidata search because primary search did not yield reliable score (>= 60) or had homonyms/ambiguity. Director:', director, 'Cast:', cast);
+  
+  let compEntityIds = [];
+  const compTerms = [];
+  if (director && director.length > 0) {
+    compTerms.push(`${cleanTitle} ${director[0]}`);
+  }
+  if (cast && cast.length > 0) {
+    compTerms.push(`${cleanTitle} ${cast[0]}`);
+  }
+
+  for (const term of compTerms) {
+    for (const lang of WIKIDATA_LANGS.slice(0, 3)) {
+      try {
+        const compUrl = 'https://www.wikidata.org/w/api.php?action=wbsearchentities&search=' + encodeURIComponent(term) + '&language=' + lang + '&uselang=' + lang + '&type=item&limit=5&format=json&origin=*';
+        const res = await fetch(compUrl);
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.search && Array.isArray(data.search)) {
+            for (const item of data.search) {
+              if (item.id && !allEntityIds.includes(item.id) && !compEntityIds.includes(item.id)) {
+                compEntityIds.push(item.id);
+                allEntityIds.push(item.id);
+              }
+            }
+          }
+        }
+      } catch (e) {
+        // ignore
+      }
+    }
+  }
+
+  return compEntityIds;
+}
+
 async function searchWikidata(queryInfo) {
-  const { cleanTitle: rawCleanTitle, year, description, uploadDate } = queryInfo;
+  const { cleanTitle: rawCleanTitle, year, description, uploadDate, director = [], cast = [] } = queryInfo;
   const cleanTitle = sanitizeSearchTerm(rawCleanTitle);
   if (!cleanTitle) {
     console.log('[Lettertube] searchWikidata aborted: missing cleanTitle');
     return null;
   }
 
-  console.log('[Lettertube] searchWikidata starting for cleaned title:', cleanTitle, 'year:', year, 'uploadDate:', uploadDate);
+  console.log('[Lettertube] searchWikidata starting for cleaned title:', cleanTitle, 'year:', year, 'uploadDate:', uploadDate, 'director:', director, 'cast:', cast);
 
   const uploadMonthKey = uploadDate ? uploadDate.substring(0, 7) : 'nodate';
   let hadError = false;
+  const MIN_RELIABLE_SCORE = 60;
   const cacheKey = 'cache_v7_wikidata_' + cleanTitle + '_' + (year || 'noyear') + '_' + uploadMonthKey;
   try {
     const cached = await chrome.storage.session.get([cacheKey]);
@@ -244,73 +525,28 @@ async function searchWikidata(queryInfo) {
     return { notFound: true };
   }
 
-  let candidates = [];
+  let rawCandidates = await fetchAndParseEntities(allEntityIds, cleanTitle);
 
-  for (let i = 0; i < allEntityIds.length; i += 50) {
-    const batchIds = allEntityIds.slice(i, i + 50);
-    try {
-      const getUrl = 'https://www.wikidata.org/w/api.php?action=wbgetentities&ids=' + batchIds.join('|') + '&props=claims|labels|sitelinks&format=json&origin=*';
-      const res = await fetch(getUrl);
-      if (!res.ok) {
-        hadError = true;
-        continue;
-      }
-      networkSuccess = true;
-      const data = await res.json();
-      if (data && data.entities) {
-        for (const qid of Object.keys(data.entities)) {
-          try {
-            const entity = data.entities[qid];
-            if (!entity || entity.missing) continue;
-            const claims = entity.claims || {};
-            if (!isValidFilmEntity(claims)) continue;
-            if (!claims['P6127'] && !claims['P4947'] && !claims['P345']) continue;
+  let candidates = await evaluateCandidates(rawCandidates, cleanTitle, year, description, uploadDate, director, cast);
 
-            let itemYear = null;
-            let itemReleaseDate = null;
-            const p577Val = extractClaimValueWithRank(claims['P577'])[0];
-            if (p577Val) {
-              const timeStr = typeof p577Val === 'string' ? p577Val : p577Val.time;
-              if (timeStr) {
-                const ym = timeStr.match(/\b(19\d\d|20\d\d)\b/);
-                if (ym) itemYear = ym[1];
-                const parsedDate = new Date(timeStr);
-                if (!isNaN(parsedDate.getTime())) {
-                  itemReleaseDate = parsedDate;
-                }
-              }
-            }
+  const needsComplementary = (director.length > 0 || cast.length > 0) && 
+    (candidates.length === 0 || candidates[0].score < MIN_RELIABLE_SCORE || (candidates.length >= 2 && Math.abs(candidates[0].score - candidates[1].score) < 15));
 
-            const originalTitles = extractClaimValuesWithRank(claims['P1476']);
-            const sitelinksCount = entity.sitelinks ? Object.keys(entity.sitelinks).length : 0;
-            const labels = entity.labels || {};
-            const originalTitlePropVal = extractOriginalTitle(claims['P1476']);
-            const displayTitle = originalTitlePropVal || labels['en']?.value || labels['pt']?.value || Object.values(labels)[0]?.value || cleanTitle;
-
-            const score = scoreWikidataMatch(labels, originalTitles, itemYear, cleanTitle, year, description, sitelinksCount, itemReleaseDate, uploadDate);
-
-            candidates.push({
-              id: qid,
-              title: displayTitle,
-              year: itemYear,
-              releaseDate: itemReleaseDate,
-              score: score,
-              sitelinks: sitelinksCount,
-              entity: entity
-            });
-          } catch (entityErr) {
-            console.error('[Lettertube] Error processing entity ' + qid, entityErr);
-            hadError = true;
-          }
+  if (needsComplementary) {
+    const compEntityIds = await runDirectorCastComplementarySearch(cleanTitle, director, cast, allEntityIds, WIKIDATA_LANGS);
+    if (compEntityIds.length > 0) {
+      console.log('[Lettertube] [Complementary Search] Found additional entity IDs via director/cast search:', compEntityIds);
+      const newRawCands = await fetchAndParseEntities(compEntityIds, cleanTitle);
+      if (newRawCands.length > 0) {
+        const existingIds = new Set(rawCandidates.map(rc => rc.id));
+        const filteredNewCands = newRawCands.filter(rc => !existingIds.has(rc.id));
+        if (filteredNewCands.length > 0) {
+          rawCandidates = rawCandidates.concat(filteredNewCands);
+          candidates = await evaluateCandidates(rawCandidates, cleanTitle, year, description, uploadDate, director, cast);
         }
       }
-    } catch (err) {
-      console.error('[Lettertube] Error fetching Wikidata entities batch', err);
-      hadError = true;
     }
   }
-
-  candidates.sort((a, b) => b.score - a.score);
 
   console.log('[Lettertube] All candidates evaluated and sorted for search "' + cleanTitle + '":', candidates.map(c => ({
     id: c.id,
@@ -322,7 +558,6 @@ async function searchWikidata(queryInfo) {
   })));
 
   let result = null;
-  const MIN_RELIABLE_SCORE = 60;
 
   if (candidates.length > 0 && candidates[0].score >= MIN_RELIABLE_SCORE) {
     const best = candidates[0];
@@ -347,11 +582,8 @@ async function searchWikidata(queryInfo) {
     }
 
     if (suspicionTriggered) {
-      result = {
-        url: 'https://letterboxd.com/search/films/' + encodeURIComponent(cleanTitle) + '/',
-        title: cleanTitle,
-        score: best.score
-      };
+      result = buildAdvancedLetterboxdSearch(cleanTitle, year, director, cast);
+      result.score = best.score;
     } else {
       if (!year && candidates.length >= 2) {
         const diff = best.score - candidates[1].score;
@@ -361,11 +593,8 @@ async function searchWikidata(queryInfo) {
 
         if (diff < 15 || isBestOld) {
           console.log('[Lettertube] Remake/ambiguity check: diff between 1st and 2nd is ' + diff + ' (< 15) or best candidate is old (' + bestRelYear + ') for recent upload (' + upYear + ') with no year provided. Reason: fallback to Letterboxd search URL.');
-          result = {
-            url: 'https://letterboxd.com/search/films/' + encodeURIComponent(cleanTitle) + '/',
-            title: cleanTitle,
-            score: best.score
-          };
+          result = buildAdvancedLetterboxdSearch(cleanTitle, year, director, cast);
+          result.score = best.score;
         }
       }
 
@@ -411,20 +640,13 @@ async function searchWikidata(queryInfo) {
     if (validTitleMatchCandidate && (isShortOrGenericTitle || validTitleMatchCandidate.score >= 25)) {
       console.log('[Lettertube] Fallback triggered: candidate has valid title match ("' + validTitleMatchCandidate.title + '", score: ' + validTitleMatchCandidate.score + ') below threshold due to year/date difference on short or generic title ("' + cleanTitle + '"). Falling back to Letterboxd search URL.');
       console.log('[Lettertube] Term used in Letterboxd fallback:', cleanTitle);
-      result = {
-        url: 'https://letterboxd.com/search/films/' + encodeURIComponent(cleanTitle) + '/',
-        title: cleanTitle,
-        score: validTitleMatchCandidate.score
-      };
+      result = buildAdvancedLetterboxdSearch(cleanTitle, year, director, cast);
+      result.score = validTitleMatchCandidate.score;
     } else {
       console.log('[Lettertube] No candidate met criteria or score threshold (>= ' + MIN_RELIABLE_SCORE + '). Reason: fallback / Letterboxd search URL fallback triggered for cleanTitle:', cleanTitle);
       console.log('[Lettertube] Term used in Letterboxd fallback:', cleanTitle);
       if (!networkSuccess || hadError) return { error: 'NETWORK_ERROR' };
-      result = {
-        url: 'https://letterboxd.com/search/films/' + encodeURIComponent(cleanTitle) + '/',
-        title: cleanTitle,
-        score: 0
-      };
+      result = buildAdvancedLetterboxdSearch(cleanTitle, year, director, cast);
     }
   }
 
@@ -440,8 +662,8 @@ async function searchWikidata(queryInfo) {
   return result;
 }
 
-async function searchSingleCandidate(candidate, year, description, uploadDate) {
-  let res = await searchWikidata({ cleanTitle: candidate, year, description, uploadDate });
+async function searchSingleCandidate(candidate, year, description, director, cast, uploadDate) {
+  let res = await searchWikidata({ cleanTitle: candidate, year, description, director, cast, uploadDate });
   if (res && res.url) {
     return res;
   }
@@ -459,39 +681,52 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'searchMovie') {
-    const { candidates = [], fullCleanTitle = '', year = null, description = '', uploadDate = null, rawTitle = '' } = request;
-    console.log('[Lettertube] searchMovie received -> rawTitle:', rawTitle, 'mainTitle:', fullCleanTitle, 'year:', year, 'candidatos finais:', candidates);
+    const { candidates = [], fullCleanTitle = '', year = null, description = '', director = [], cast = [], uploadDate = null, rawTitle = '' } = request;
+    console.log('[Lettertube] searchMovie received -> rawTitle:', rawTitle, 'mainTitle:', fullCleanTitle, 'year:', year, 'director:', director, 'cast:', cast, 'candidatos finais:', candidates);
     (async () => {
       try {
         let finalResult = null;
+        let fallbackResult = null;
 
         for (const candidate of candidates) {
           console.log('[Lettertube] Background testing candidate:', candidate);
-          const match = await searchSingleCandidate(candidate, year, description, uploadDate);
+          const match = await searchSingleCandidate(candidate, year, description, director, cast, uploadDate);
           if (match && match.url) {
             console.log('[Lettertube] Background found result for candidate:', candidate, match);
-            finalResult = match;
-            if (match.score >= 70 || candidate === candidates[0]) {
-              const reason = `Chosen URL: ${match.url} - Reason: strong match achieved for candidate "${candidate}" passing score threshold and year/date criteria.`;
+            const isDirectUrl = !match.url.includes('/search/films/');
+            const reachesThreshold = (match.score >= 70 || candidate === candidates[0]);
+
+            if (isDirectUrl && reachesThreshold) {
+              const reason = `Chosen URL: ${match.url} - Reason: strong direct match achieved for candidate "${candidate}" passing score threshold and year/date criteria.`;
               console.log('[Lettertube]', reason);
-              finalResult.reason = reason;
+              match.reason = reason;
+              finalResult = match;
               break;
+            } else if (!isDirectUrl) {
+              console.log('[Lettertube] Candidate returned search URL ("/search/films/..."), storing as fallback and continuing candidate loop:', match.url);
+              if (!fallbackResult) {
+                const reason = `Fallback search URL: ${match.url} - Reason: search URL for candidate "${candidate}".`;
+                match.reason = reason;
+                fallbackResult = match;
+              }
+            } else {
+              if (!fallbackResult) {
+                fallbackResult = match;
+              }
             }
           }
         }
 
+        if (!finalResult && fallbackResult) {
+          console.log('[Lettertube] No direct reliable URL broke the loop, using stored fallback result:', fallbackResult);
+          finalResult = fallbackResult;
+        }
+
         const fallbackTerm = sanitizeSearchTerm(fullCleanTitle || (candidates.length > 0 ? candidates[0] : ''));
         if (!finalResult && fallbackTerm) {
-          const reason = `Chosen URL: https://letterboxd.com/search/films/${encodeURIComponent(fallbackTerm)}/ - Reason: Fallback triggered because no candidate met reliable score/year criteria, using mainTitle ("${fallbackTerm}").`;
-          console.log('[Lettertube]', reason);
           console.log('[Lettertube] Final candidates list:', candidates);
           console.log('[Lettertube] Term used in Letterboxd fallback:', fallbackTerm);
-          finalResult = {
-            url: 'https://letterboxd.com/search/films/' + encodeURIComponent(fallbackTerm) + '/',
-            title: fallbackTerm,
-            score: 0,
-            reason: reason
-          };
+          finalResult = buildAdvancedLetterboxdSearch(fallbackTerm, year, director, cast);
         }
 
         sendResponse(finalResult || { notFound: true });
