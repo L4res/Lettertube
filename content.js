@@ -273,12 +273,40 @@
     const castMembers = new Set();
     let extractedYear = null;
 
+    const productionCreditTerms = [
+      'produced by', 'produzido por', 'produziram', 'produzindo', 'producer', 'producers', 'production', 'produção',
+      'executive producer', 'produtor executivo', 'produtores', 'co-producer', 'associate producer', 'line producer',
+      'casting', 'written by', 'roteiro', 'screenplay', 'written', 'escrito', 'writer', 'writers', 'escrito por',
+      'story by', 'história de',
+      'diretor de fotografia', 'cinematography', 'director of photography', 'fotografia',
+      'compositor', 'music', 'composer', 'soundtrack', 'trilha sonora',
+      'figurinista', 'costume', 'costumes',
+      'editor', 'montagem', 'editing',
+      'stunt', 'dublagem', 'dubbed', 'dub', 'voz', 'voice'
+    ];
+
+    const explicitDirectorPatterns = [
+      'written and directed by', 'written & directed by', 'a film by', 'film by',
+      'directed by', 'dirigido por', 'direção de', 'um filme de',
+      'realização de', 'realizado por', 'réalisé par', 'regia di', 'diretto da'
+    ];
+
+    const generalDirectorKeywords = [
+      'director:', 'diretor:', 'realização:', 'director', 'diretor', 'direção', 'realização', 'dir\\.'
+    ];
+
+    const directorKeywords = [
+      ...explicitDirectorPatterns,
+      ...generalDirectorKeywords
+    ];
+
     const allKnownLabels = [
       'release date', 'in theaters', 'coming soon', 'data de lançamento', 'estreia', 'release',
-      'written and directed by', 'written & directed by', 'a film by', 'film by',
-      'directed by', 'director', 'direção', 'dirigido por', 'realização', 'realizado por', 'diretto da', 'regia di', 'réalisé par', 'dir\\.', 'diretor', 'direção de',
+      ...explicitDirectorPatterns,
+      ...generalDirectorKeywords,
+      ...productionCreditTerms,
       'starring', 'with', 'cast', 'featuring', 'estrelando', 'com', 'elenco', 'reparto', 'con', 'avec', 'actors',
-      'with:', 'cast:', 'com:', 'elenco:', 'reparto:', 'con:', 'avec:', 'actors:', 'director:', 'diretor:', 'realização:'
+      'with:', 'cast:', 'com:', 'elenco:', 'reparto:', 'con:', 'avec:', 'actors:'
     ];
 
     let normalizedDesc = description;
@@ -291,10 +319,6 @@
 
     const lines = normalizedDesc.split(/[\r\n]+/);
     const dateKeywords = ['release date', 'data de lançamento', 'estreia', 'in theaters', 'coming soon', 'release'];
-    const directorKeywords = [
-      'written and directed by', 'written & directed by', 'a film by', 'film by',
-      'directed by', 'director', 'direção', 'dirigido por', 'realização', 'realizado por', 'diretto da', 'regia di', 'réalisé par', 'dir\\.', 'diretor', 'direção de', 'director:', 'diretor:', 'realização:'
-    ];
     const castKeywords = [
       'starring:', 'cast:', 'elenco:', 'estrelando:', 'actors:', 'reparto:',
       'with:', 'com:', 'con:', 'avec:',
@@ -312,14 +336,8 @@
     ];
 
     const forbiddenProductionTerms = [
-      'produziram', 'produzido', 'produção', 'produzindo', 'producer', 'producers', 'production',
-      'roteiro', 'screenplay', 'written', 'escrito', 'writer', 'writers',
+      ...productionCreditTerms,
       'elenco', 'cast', 'equipe', 'crew',
-      'diretor de fotografia', 'cinematography', 'director of photography', 'fotografia',
-      'compositor', 'music', 'composer', 'soundtrack', 'trilha sonora',
-      'figurinista', 'costume', 'costumes',
-      'editor', 'montagem', 'editing',
-      'stunt', 'dublagem', 'dubbed', 'dub', 'voz', 'voice',
       'realização', 'realizado', 'dirigido', 'directed', 'diretor', 'director', 'direção',
       'estrelando', 'starring', 'com', 'with', 'actors', 'actress', 'reparto', 'con', 'avec',
       'trailer', 'official', 'oficial', 'filme', 'movie', 'film',

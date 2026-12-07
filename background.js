@@ -26,8 +26,9 @@ function createSlug(str) {
 }
 
 const forbiddenProductionTerms = [
-  'produziram', 'produzido', 'produção', 'produzindo', 'producer', 'producers', 'production',
-  'roteiro', 'screenplay', 'written', 'escrito', 'writer', 'writers',
+  'produced by', 'produzido por', 'produziram', 'produzindo', 'producer', 'producers', 'production', 'produção',
+  'executive producer', 'produtor executivo', 'produtores', 'co-producer', 'associate producer', 'line producer',
+  'casting', 'written by', 'roteiro', 'screenplay', 'written', 'escrito', 'writer', 'writers', 'escrito por',
   'elenco', 'cast', 'equipe', 'crew',
   'diretor de fotografia', 'cinematography', 'director of photography', 'fotografia',
   'compositor', 'music', 'composer', 'soundtrack', 'trilha sonora',
@@ -634,11 +635,6 @@ async function searchWikidata(queryInfo) {
           const p4947Val = extractClaimValueWithRank(claims['P4947'])[0];
           if (p4947Val !== null && p4947Val !== undefined) {
             url = 'https://letterboxd.com/tmdb/' + p4947Val;
-          } else {
-            const p345Val = extractClaimValueWithRank(claims['P345'])[0];
-            if (p345Val !== null && p345Val !== undefined) {
-              url = 'https://letterboxd.com/imdb/' + p345Val;
-            }
           }
         }
         if (url) {
